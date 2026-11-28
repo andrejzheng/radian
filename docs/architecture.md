@@ -1,0 +1,116 @@
+# Radian 架构
+
+本文记录 Radian 当前的架构和已定决策。对应的 pi 版本是 1.5.2（`@earendil-works/pi-coding-agent`），协议细节以所装 pi 版本附带的文档为准。
+
+## 定位
+
+Radian 只服务 pi，不做多 agent 客户端。它和 pi TUI 的关系，类似 Codex desktop 和 Codex CLI：背后跑的是 CLI 本体，两边看到的是同一批会话。
+
+## 已定决策
+
+| 决策 | 选择 | 理由 |
+|---|---|---|
+| 接入协议 | pi 原生 RPC（`pi --mode rpc`） | ACP 是通用协议，会丢掉 pi 的会话树、扩展 UI 和斜杠命令。RPC 能覆盖桌面端需要的全部功能 |
+| pi 来源 | 用户自己安装的 pi，不内置 | 和 TUI 的版本、扩展、配置、会话格式天然一致 |
+| 为什么不嵌 SDK | 嵌 SDK 会把 pi 版本绑在 Radian 的发布上 | pi 文档建议 Node 宿主优先用 SDK，但 SDK 是打包进应用的，和"用用户的 pi"矛盾 |
+| RPC 客户端 | 自己写一层薄客户端，不依赖 pi 的 npm 包 | 用官方 `RpcClient` 会把客户端版本打包死，又和用户的 pi 版本脱节 |
+| 会话存储 | 直接读 pi 的 JSONL 会话文件，不自建副本 | 唯一数据源头，和 TUI 自动同步 |
+| 外壳 | Electron | pi 是 Node 写的；用 Tauri 也要带 Node sidecar，体积优势就没了 |
+| 前端 | React + TypeScript strict + Zustand + Tailwind | 和 sori 一致 |
+| 组件库 | shadcn/ui（base-nova 风格，底层 Base UI），图标用 Tabler | 源码在项目内，可以改到底 |
+| agent 对话 UI | 自己写，不用 assistant-ui | pi 的会话模型（树、压缩、插话和追加队列、扩展消息）转成它的消息模型会丢语义，难点它也不帮忙；它和 AI Elements 只作交互参考 |
+
+## 进程架构
+
+```
+Renderer（React + Zustand）
+  会话列表 / 对话流 / 分支树 / 扩展弹窗 / diff 视图
+        │  typed window.radian（Preload）
+Main
+  ├─ PiLocator     找到用户的 pi，检查版本
+  ├─ SessionIndex  扫描并监听 ~/.pi/agent/sessions/**.jsonl
+  ├─ AgentHost     每个打开的会话一个 pi rpc 子进程
+  ├─ RpcClient     LF 分隔的 JSONL 收发，按 id 对应请求和响应
+  ├─ EventBridge   RPC 事件 → 合并增量 → 按会话推给 Renderer
+  └─ UiBroker      extension_ui_request ↔ Renderer 弹窗 ↔ extension_ui_response
+        │  stdin/stdout JSONL
+pi --mode rpc（用户安装的 pi）
+```
+
+### Main 各模块职责
+
+- **PiLocator**
+  - 从 Finder 或 Dock 启动的应用拿不到用户 shell 的 PATH，所以要通过用户的登录 shell 解析出完整 PATH，用成熟的包实现（如 `shell-env`）。
+  - 设置里允许手动指定 pi 路径，作为兜底。
+  - 每次启动都重新检测，不缓存路径（nvm 用户切换 Node 版本后，旧路径可能失效）。
+  - 运行 `pi --version`，低于最低支持版本就提示升级。
+  - 找不到 pi 时显示引导页，给出安装命令和文档链接，不替用户安装。
+- **SessionIndex**
+  - RPC 没有列出会话的命令，由 Radian 自己扫描 pi 的会话目录。目录结构：`~/.pi/agent/sessions/--<cwd>--/<timestamp>_<session-id>.jsonl`，其中 `<cwd>` 去掉开头的分隔符，`/`、`\`、`:` 替换成 `-`。
+  - 只解析文件头（`{"type":"session","version":3,...}`）和列表需要的摘要：会话名、首条用户消息、修改时间。
+  - 用文件监听感知 TUI 新建或更新的会话。
+  - 解析要宽容：跳过不认识的 entry 类型；遇到不认识的会话 `version`，就只读打开。
+- **AgentHost**
+  - 打开会话时才启动对应的子进程，空闲一段时间后回收，崩溃时重启。
+  - 检测到 pi 版本变化后，空闲进程直接重启，运行中的进程等这一轮结束（收到 `agent_settled`）再重启。
+  - 正常关闭的方式是关掉子进程的 stdin。
+- **RpcClient**
+  - 只按 LF 切分记录，并去掉可能多出来的 CR。不能用 Node 的 readline。
+  - 要持续读取 stdout，否则 pi 会卡住。
+  - 发送 `prompt` 之前先订阅事件。
+  - 收到"未知命令"的错误时，相应功能降级为不可用，而不是报错。
+- **EventBridge**
+  - `message_update` 推送很频繁，主进程先合并一批再发给 Renderer。
+- **UiBroker**
+  - 需要回复的对话框：`select`、`confirm`、`input`、`editor`，Radian 必须用 `extension_ui_response` 回复，`id` 要对应。
+  - 不需要回复的通知：`notify`、`setStatus`、`setWidget`（只有若干行文字）、`setTitle`、`set_editor_text`。
+  - RPC 模式下，TUI 专用的扩展能力（`custom()`、终端输入、主题、页眉页脚）都不可用，GUI 本来也渲染不了这些。
+
+## 关键运行规则
+
+1. **一轮工作的结束以 `agent_settled` 为准**，不是 `agent_end`。
+2. **命令返回成功只代表 pi 收下了。** 模型调用失败和中止都从事件流里看，不会有第二个响应。
+3. **运行中发消息**要用 `steer`、`follow_up`，或者 `prompt` 带上 `streamingBehavior`，否则会报错。
+4. **同一个会话被两边同时写**：TUI 和 Radian 可能同时往同一个 JSONL 里追加内容，pi 没有文件锁。策略是：发现会话文件被外部改写，就把这个会话标成"在别处使用中"，暂时只读；用户主动接管时，再用 `switch_session` 重新加载。
+5. **登录和凭据完全交给 pi**，Radian 不存 API key。
+
+## Renderer
+
+- 每个会话一份 Zustand 状态，由 RPC 事件归约而来。
+- 消息列表用虚拟滚动，流式输出时自动贴底，用户往上翻历史时不跳动。
+- 分支用树形导航器展示，对应 `get_tree`、`fork`、`clone`，不做成消息底下的版本切换按钮。
+- 扩展弹窗做成应用内的一等组件，不用系统对话框。
+
+### 专用库
+
+| 场景 | 选型 |
+|---|---|
+| 消息列表虚拟滚动 | react-virtuoso |
+| 流式 Markdown | Streamdown |
+| 代码高亮 | Shiki |
+| 工具调用的 diff | CodeMirror 6 + `@codemirror/merge` |
+| 命令面板和斜杠命令 | cmdk（shadcn 的 Command 组件），对接 `get_commands` |
+| 可拖动分栏 | react-resizable-panels（shadcn 的 Resizable 组件） |
+| 通知 | sonner |
+| 内置终端（第三阶段） | xterm.js + node-pty |
+
+## 分阶段计划
+
+1. **最小可用**：找到 pi 并检查版本、会话列表（读磁盘）、打开或新建会话、流式对话、中止、插话和追加、切换模型和思考程度。
+2. **第二阶段**：分支树和分叉、扩展弹窗和状态栏、工具调用的 diff 视图、token 和费用统计、手动压缩。
+3. **第三阶段**：内置终端、用 git worktree 并行跑多个会话。
+
+## 待确认
+
+- **登录**：RPC 模式下 TUI 内置命令不可用，`/login` 这类订阅登录流程可能没法在 GUI 里完成，要查 pi 的认证文档。
+- **最低支持的 pi 版本**：要在第一阶段定下来。
+- **外部改写的检测**：用 mtime 和文件大小，还是比对最后一条 entry 的 id，原型阶段验证。
+- **会话很多时的索引性能**：先做全量扫描，慢了再加缓存。
+
+## 参考
+
+- [RPC 模式](https://unpkg.com/@earendil-works/pi-coding-agent@1.5.2/docs/rpc.md)
+- [RPC 命令](https://unpkg.com/@earendil-works/pi-coding-agent@1.5.2/docs/rpc-commands.md)
+- [RPC 扩展 UI](https://unpkg.com/@earendil-works/pi-coding-agent@1.5.2/docs/rpc-extension-ui.md)
+- [事件流](https://unpkg.com/@earendil-works/pi-coding-agent@1.5.2/docs/json.md)
+- [会话文件格式](https://unpkg.com/@earendil-works/pi-coding-agent@1.5.2/docs/session-format.md)
