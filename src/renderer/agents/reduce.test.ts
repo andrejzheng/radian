@@ -87,7 +87,27 @@ describe("reduce", () => {
 
   it("shows and clears transient notices", () => {
     const retrying = fold([{ type: "auto_retry_start", attempt: 1, maxAttempts: 3, delayMs: 10, errorMessage: "529" }]);
-    expect(retrying.notice).toBe("Retrying (1/3): 529");
+    expect(retrying.notice).toEqual({ text: "Retrying (1/3): 529", tone: "warning" });
     expect(reduce(retrying, { type: "auto_retry_end", success: true, attempt: 2 }).notice).toBeUndefined();
+  });
+
+  it("replaces the conversation when pi reloads after an outside change", () => {
+    const stale = fold([
+      { type: "message_start", message: assistant },
+      { type: "tool_execution_start", toolCallId: "t1", toolName: "bash", args: {} },
+      { type: "queue_update", steering: ["x"], followUp: [] },
+    ]);
+    const fresh = [{ role: "user", content: "from the terminal", timestamp: 3 }] as const;
+    const view = reduce(stale, {
+      type: "host_reloaded",
+      snapshot: { status: "idle", messages: [...fresh], sessionFile: "/s.jsonl", sessionName: "Renamed" },
+    });
+    expect(view).toMatchObject({ status: "idle", messages: fresh, sessionName: "Renamed", tools: {}, streaming: undefined });
+    expect(view.queue).toEqual({ steering: [], followUp: [] });
+    expect(view.notice).toMatchObject({ text: expect.stringMatching(/Reloaded/), tone: "info" });
+  });
+
+  it("warns about an outside change while a run continues", () => {
+    expect(reduce(base(), { type: "host_external_change", reloadPending: true }).notice?.text).toMatch(/outside Radian/);
   });
 });

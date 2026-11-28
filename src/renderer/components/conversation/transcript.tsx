@@ -1,4 +1,4 @@
-import { IconAlertTriangle, IconRefresh, IconTerminal2 } from "@tabler/icons-react";
+import { IconAlertTriangle, IconInfoCircle, IconRefresh, IconTerminal2 } from "@tabler/icons-react";
 import { useMemo } from "react";
 import { Virtuoso } from "react-virtuoso";
 import type {
@@ -95,9 +95,15 @@ function RowView({ row }: { row: Row }) {
       return <Exited reason={row.reason} sessionFile={row.sessionFile} />;
     case "notice":
       return (
-        <p className="flex items-start gap-2 text-[13px] text-warning">
-          <IconAlertTriangle className="mt-0.5 size-4 shrink-0" />
-          {row.text}
+        <p
+          className={`flex items-start gap-2 text-[13px] ${row.notice.tone === "warning" ? "text-warning" : "text-muted-foreground"}`}
+        >
+          {row.notice.tone === "warning" ? (
+            <IconAlertTriangle className="mt-0.5 size-4 shrink-0" />
+          ) : (
+            <IconInfoCircle className="mt-0.5 size-4 shrink-0" />
+          )}
+          {row.notice.text}
         </p>
       );
   }

@@ -11,6 +11,7 @@ import type {
 } from "../../shared/contracts";
 import type { AgentMessage, PiEvent, PiModel, PiState } from "../../shared/pi";
 import { RpcClient, rpcExitReason } from "./rpc-client";
+import { SessionMonitor, type WatchSessionDirectory } from "./session-monitor";
 
 const BATCH_DELAY_MS = 16;
 const IDLE_TIMEOUT_MS = 10 * 60_000;
@@ -32,17 +33,27 @@ interface AgentHostOptions {
   findSession: (file: string) => Promise<SessionSummary | undefined>;
   onEvents: (batch: AgentEventBatch) => void;
   clock?: AgentClock;
+  watchSessionDirectory?: WatchSessionDirectory;
 }
 
 interface Agent {
   id: string;
   cwd: string;
+  /** The session file this agent owns; kept through reloads so no second pi opens it meanwhile. */
+  sessionFile?: string;
+  /** Counts agent_settled events, to tell whether a run finished before its prompt response arrived. */
+  settles: number;
   rpc: RpcClient;
   status: AgentStatus;
   exitReason?: string;
   state?: PiState;
   stateRequests: number;
   appliedState: number;
+  isStreaming?: boolean;
+  monitor?: SessionMonitor;
+  reloadPending?: "detected" | "notified";
+  reloading?: RpcClient;
+  commands: number;
   lastCommandAt: number;
   idleTimer?: NodeJS.Timeout;
   batchTimer?: NodeJS.Timeout;
@@ -85,13 +96,12 @@ export class AgentHost {
     if (pending) return pending;
 
     for (const agent of this.agents.values()) {
-      if (agent.state?.sessionFile !== file || agent.status === "exited") continue;
+      if (agent.sessionFile !== file || agent.status === "exited") continue;
       if (agent.closing) {
         await agent.closing;
         return this.open(file);
       }
-      this.touch(agent);
-      return this.snapshot(agent);
+      return this.command(agent.id, () => this.snapshot(agent));
     }
 
     const opened = this.start(summary.cwd, file);
@@ -112,37 +122,50 @@ export class AgentHost {
     message: string,
     streamingBehavior?: "steer" | "followUp",
   ): Promise<{ disposition: "started" | "queued" | "handled" }> {
-    const agent = this.commandAgent(agentId);
-    return agent.rpc.request("prompt", { message, streamingBehavior });
+    return this.command(agentId, async (rpc, agent) => {
+      const settles = agent.settles;
+      const result = await rpc.request<{ disposition: "started" | "queued" | "handled" }>(
+        "prompt", { message, streamingBehavior },
+      );
+      // pi answers before agent_start; treat the turn as running now so nothing reloads pi under it,
+      // unless the whole run already settled before the response arrived.
+      if (result.disposition === "started" && agent.status === "idle" && agent.settles === settles) {
+        agent.isStreaming = true;
+        this.setStatus(agent, "running");
+      }
+      return result;
+    });
   }
 
   async abort(agentId: string): Promise<null> {
-    await this.commandAgent(agentId).rpc.request("abort");
+    await this.command(agentId, (rpc) => rpc.request("abort"));
     return null;
   }
 
   async models(agentId: string): Promise<ModelChoices> {
-    const { rpc } = this.commandAgent(agentId);
-    const { models } = await rpc.request<{ models: PiModel[] }>("get_available_models");
-    const { model, thinkingLevel } = await rpc.request<PiState>("get_state");
-    const { levels } = await rpc.request<{ levels: string[] }>("get_available_thinking_levels");
-    return {
-      models: models.map(publicModel),
-      current: model && publicModel(model),
-      thinkingLevel,
-      thinkingLevels: levels,
-    };
+    return this.command(agentId, async (rpc) => {
+      const { models } = await rpc.request<{ models: PiModel[] }>("get_available_models");
+      const { model, thinkingLevel } = await rpc.request<PiState>("get_state");
+      const { levels } = await rpc.request<{ levels: string[] }>("get_available_thinking_levels");
+      return {
+        models: models.map(publicModel),
+        current: model && publicModel(model),
+        thinkingLevel,
+        thinkingLevels: levels,
+      };
+    });
   }
 
   async setModel(agentId: string, provider: string, modelId: string): Promise<null> {
-    const agent = this.commandAgent(agentId);
-    await agent.rpc.request("set_model", { provider, modelId });
-    await this.refreshState(agent);
+    await this.command(agentId, async (rpc, agent) => {
+      await rpc.request("set_model", { provider, modelId });
+      await this.refreshState(agent);
+    });
     return null;
   }
 
   async setThinkingLevel(agentId: string, level: string): Promise<null> {
-    await this.commandAgent(agentId).rpc.request("set_thinking_level", { level });
+    await this.command(agentId, (rpc) => rpc.request("set_thinking_level", { level }));
     return null;
   }
 
@@ -164,42 +187,73 @@ export class AgentHost {
     const { path, env } = await this.options.loadRuntime();
     this.requireAvailable();
 
-    let child: ChildProcessWithoutNullStreams;
+    const id = randomUUID();
+    let rpc: RpcClient;
     try {
-      const args = file === undefined ? ["--mode", "rpc"] : ["--mode", "rpc", "--session", file];
-      child = this.options.spawn(path, args, { cwd, env });
+      rpc = this.spawnRpc(id, cwd, { path, env }, file);
     } catch (error) {
       throw new Error(`Could not start pi: ${(error as Error).message}`);
     }
 
     const agent: Agent = {
-      id: randomUUID(),
+      id,
       cwd,
-      rpc: new RpcClient(child, {
-        onEvent: (event) => this.onPiEvent(agent, event),
-        onExtensionUi: ({ id, method, title }) => {
-          if (!DIALOG_METHODS.has(method)) return;
-          void agent.rpc.send({ type: "extension_ui_response", id, cancelled: true }).catch((error) =>
-            console.warn("[agents] could not cancel pi dialog:", error),
-          );
-          this.enqueue(agent, { type: "host_ui_cancelled", method, title });
-        },
-        onExit: (exit) => this.setStatus(agent, "exited", rpcExitReason(exit)),
-      }),
+      rpc,
       status: "starting",
       stateRequests: 0,
       appliedState: 0,
+      commands: 0,
+      settles: 0,
       lastCommandAt: this.clock.now(),
       events: [],
     };
     this.agents.set(agent.id, agent);
 
     try {
-      return await this.snapshot(agent);
+      const snapshot = await this.snapshot(agent);
+      this.setStatus(agent, snapshot.status);
+      this.flush(agent);
+      this.handlePendingReload(agent);
+      return snapshot;
     } catch (error) {
       await this.closeAgent(agent);
       throw new Error(`Could not start pi: ${(error as Error).message}`);
     }
+  }
+
+  private spawnRpc(
+    agentId: string,
+    cwd: string,
+    { path, env }: Awaited<ReturnType<AgentHostOptions["loadRuntime"]>>,
+    file?: string,
+  ): RpcClient {
+    const args = file === undefined ? ["--mode", "rpc"] : ["--mode", "rpc", "--session", file];
+    const child = this.options.spawn(path, args, { cwd, env });
+    const currentAgent = () => {
+      const agent = this.agents.get(agentId);
+      if (agent?.rpc === rpc && agent.reloading !== rpc) return agent;
+    };
+    const rpc = new RpcClient(child, {
+      onEvent: (event) => {
+        const agent = currentAgent();
+        if (agent) this.onPiEvent(agent, event);
+      },
+      onExtensionUi: ({ id, method, title }) => {
+        const agent = currentAgent();
+        if (!agent || agent.closing || !DIALOG_METHODS.has(method)) return;
+        void rpc.send({ type: "extension_ui_response", id, cancelled: true }).catch((error) =>
+          console.warn("[agents] could not cancel pi dialog:", error),
+        );
+        this.enqueue(agent, { type: "host_ui_cancelled", method, title });
+      },
+      onExit: (exit) => {
+        const agent = currentAgent();
+        if (!agent) return;
+        const reason = rpcExitReason(exit);
+        this.setStatus(agent, "exited", agent.reloading && !agent.closing ? `Could not reload pi: ${reason}` : reason);
+      },
+    });
+    return rpc;
   }
 
   private requireAvailable(): void {
@@ -212,62 +266,142 @@ export class AgentHost {
     return agent;
   }
 
-  private requireActive(agent: Agent): void {
+  private requireActive(agent: Agent, rpc = agent.rpc): void {
     if (agent.status === "exited" || agent.closing)
       throw new Error(agent.exitReason ?? "The pi agent is closing");
+    if (agent.rpc !== rpc || agent.reloading === rpc) throw new Error("The pi agent is reloading. Try again shortly.");
   }
 
-  private commandAgent(agentId: string): Agent {
+  private async command<T>(agentId: string, run: (rpc: RpcClient, agent: Agent) => Promise<T>): Promise<T> {
     const agent = this.findAgent(agentId);
     this.requireActive(agent);
+    if (agent.reloading) throw new Error("The pi agent is reloading. Try again shortly.");
     this.touch(agent);
-    return agent;
+    agent.commands++;
+    try {
+      return await run(agent.rpc, agent);
+    } finally {
+      agent.commands--;
+      this.handlePendingReload(agent);
+    }
   }
 
   private async snapshot(agent: Agent): Promise<AgentSnapshot> {
+    const rpc = agent.rpc;
     const state = await this.refreshState(agent);
-    const { messages } = await agent.rpc.request<{ messages: AgentMessage[] }>("get_messages");
-    this.requireActive(agent);
+    this.requireActive(agent, rpc);
+    const { messages } = await rpc.request<{ messages: AgentMessage[] }>("get_messages");
+    this.requireActive(agent, rpc);
     // Events that arrived before get_messages answered are already in `messages`. Send them now,
     // ahead of the snapshot, so the renderer never applies them on top of it a second time.
     this.flush(agent);
     const { sessionFile, sessionName, model, thinkingLevel } = agent.state ?? state;
+    const status = agent.status === "starting" ? (agent.isStreaming ? "running" : "idle") : agent.status;
     return { agentId: agent.id, cwd: agent.cwd, sessionFile, sessionName, model, thinkingLevel,
-      status: agent.status, messages };
+      status, messages };
   }
 
   private async refreshState(agent: Agent): Promise<PiState> {
     const request = ++agent.stateRequests;
-    const state = await agent.rpc.request<PiState>("get_state");
-    this.requireActive(agent);
+    const rpc = agent.rpc;
+    const state = await rpc.request<PiState>("get_state");
+    this.requireActive(agent, rpc);
     const previous = agent.state;
     // An older response may arrive after a newer refresh has already been applied.
-    if (previous && request < agent.appliedState) return previous;
+    if (previous && request < agent.appliedState) {
+      await agent.monitor?.start();
+      return previous;
+    }
     if (state.model) state.model = publicModel(state.model);
     agent.state = state;
+    if (state.sessionFile) agent.sessionFile = state.sessionFile;
     agent.appliedState = request;
-    if (agent.status === "starting") this.setStatus(agent, state.isStreaming ? "running" : "idle");
+    agent.isStreaming ??= state.isStreaming;
     const { sessionFile, sessionName, model, thinkingLevel } = state;
     if (previous && (previous.sessionFile !== sessionFile || previous.sessionName !== sessionName ||
         previous.model?.provider !== model?.provider || previous.model?.id !== model?.id ||
         previous.thinkingLevel !== thinkingLevel)) {
       this.enqueue(agent, { type: "host_state", sessionFile, sessionName, model, thinkingLevel });
     }
+    if (agent.monitor?.file !== sessionFile) {
+      this.stopMonitoring(agent);
+      if (sessionFile) {
+        agent.monitor = new SessionMonitor(sessionFile, rpc, () => {
+          agent.reloadPending ??= "detected";
+          this.handlePendingReload(agent);
+        }, this.clock, this.options.watchSessionDirectory);
+      }
+    }
+    await agent.monitor?.start();
     return state;
   }
 
   private onPiEvent(agent: Agent, event: PiEvent): void {
+    if (agent.closing || agent.status === "exited") return;
     this.enqueue(agent, event);
-    if (event.type === "agent_start") this.setStatus(agent, "running");
-    else if (event.type === "agent_settled") this.setStatus(agent, "idle");
+    if (event.type === "agent_settled") agent.settles++;
+    if (event.type === "agent_start" || event.type === "agent_settled") {
+      agent.isStreaming = event.type === "agent_start";
+      if (agent.status !== "starting") this.setStatus(agent, agent.isStreaming ? "running" : "idle");
+      this.handlePendingReload(agent);
+    }
 
     if (event.type === "agent_settled" || event.type === "session_info_changed" ||
         event.type === "thinking_level_changed") {
-      if (agent.closing) return;
+      const rpc = agent.rpc;
+      if (agent.reloading === rpc) return;
       void this.refreshState(agent).catch((error) => {
-        if (agent.status !== "exited" && !agent.closing)
+        if (agent.status !== "exited" && !agent.closing && agent.rpc === rpc && agent.reloading !== rpc)
           console.warn("[agents] could not refresh pi state:", error);
       });
+    }
+  }
+
+  private stopMonitoring(agent: Agent): void {
+    agent.monitor?.dispose();
+    agent.monitor = undefined;
+    agent.reloadPending = undefined;
+  }
+
+  private handlePendingReload(agent: Agent): void {
+    if (!agent.reloadPending || agent.reloading || agent.closing) return;
+    if (agent.status === "running" && agent.reloadPending === "detected") {
+      agent.reloadPending = "notified";
+      this.enqueue(agent, { type: "host_external_change", reloadPending: true });
+    } else if (agent.status === "idle" && agent.commands === 0 && agent.monitor) {
+      void this.reload(agent, agent.monitor.file);
+    }
+  }
+
+  private async reload(agent: Agent, file: string): Promise<void> {
+    const oldRpc = agent.rpc;
+    agent.reloading = oldRpc;
+    this.stopMonitoring(agent);
+    this.setStatus(agent, "starting");
+    try {
+      await oldRpc.close();
+      if (agent.closing) return;
+      // Another pi version may have rewritten the file in a format Radian must not let pi write to.
+      const summary = await this.options.findSession(file);
+      if (summary && !summary.supported)
+        throw new Error("This session format is newer than this version of Radian supports. Update Radian to open it.");
+      if (agent.closing) return;
+      const runtime = await this.options.loadRuntime();
+      if (agent.closing) return;
+      agent.rpc = this.spawnRpc(agent.id, agent.cwd, runtime, file);
+      agent.state = undefined;
+      agent.isStreaming = undefined;
+      const { agentId: _agentId, cwd: _cwd, ...snapshot } = await this.snapshot(agent);
+      this.enqueue(agent, { type: "host_reloaded", snapshot });
+      this.setStatus(agent, snapshot.status);
+    } catch (error) {
+      if (!agent.closing) {
+        this.setStatus(agent, "exited", `Could not reload pi: ${(error as Error).message}`);
+        await agent.rpc.close();
+      }
+    } finally {
+      agent.reloading = undefined;
+      this.handlePendingReload(agent);
     }
   }
 
@@ -275,6 +409,7 @@ export class AgentHost {
     if (agent.status === status) return;
     agent.status = status;
     agent.exitReason = exitReason;
+    if (status === "exited") this.stopMonitoring(agent);
     this.enqueue(agent, { type: "host_status", status, exitReason });
     this.scheduleIdleClose(agent);
   }
@@ -312,7 +447,12 @@ export class AgentHost {
   private closeAgent(agent: Agent): Promise<void> {
     this.clock.clearTimeout(agent.idleTimer);
     agent.idleTimer = undefined;
-    agent.closing ??= agent.rpc.close().finally(() => this.agents.delete(agent.id));
+    this.stopMonitoring(agent);
+    agent.closing ??= agent.rpc.close().finally(() => {
+      this.setStatus(agent, "exited", "The pi agent was closed");
+      this.flush(agent);
+      this.agents.delete(agent.id);
+    });
     return agent.closing;
   }
 }

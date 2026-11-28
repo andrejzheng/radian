@@ -1,12 +1,24 @@
+import { randomUUID } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const args = process.argv.slice(2);
 const sessionIndex = args.indexOf("--session");
-let sessionFile = sessionIndex === -1 ? undefined : args[sessionIndex + 1];
-let sessionName = sessionFile ? "Saved conversation" : undefined;
+const sessionFile = sessionIndex === -1
+  ? args.includes("--missing-session-directory")
+    ? join(process.cwd(), "not-created", "fake-persisted.jsonl")
+    : join(process.cwd(), "fake-persisted.jsonl")
+  : args[sessionIndex + 1];
+let persisted = existsSync(sessionFile);
+const entries = persisted
+  ? readFileSync(sessionFile, "utf8").split("\n").filter(Boolean).map((line) => {
+      try { return JSON.parse(line); } catch { return undefined; }
+    }).filter((entry) => entry && entry.type !== "session")
+  : [];
+let sessionName = entries.findLast((entry) => entry.type === "session_info")?.name;
 let thinkingLevel = "medium";
 let isStreaming = args.includes("--streaming");
-let stateReads = 0;
+let rejectedCursor = false;
 let model = {
   provider: "fake", id: "one", name: "Model One", reasoning: true, contextWindow: 4096,
   headers: { Authorization: "fake-secret" },
@@ -15,8 +27,31 @@ let held;
 let frameTail;
 let dialog;
 
+function encode(record) {
+  return `${JSON.stringify(record)}\n`;
+}
+
 function write(...records) {
-  process.stdout.write(records.map((record) => `${JSON.stringify(record)}\n`).join(""));
+  process.stdout.write(records.map(encode).join(""));
+}
+
+function addEntry(type, fields) {
+  const entry = { type, id: randomUUID(), parentId: entries.at(-1)?.id ?? null, ...fields };
+  entries.push(entry);
+  if (persisted) {
+    appendFileSync(sessionFile, encode(entry));
+  } else if (type === "message") {
+    if (args.includes("--missing-session-directory")) {
+      mkdirSync(join(process.cwd(), "not-created"), { recursive: true });
+    }
+    const header = { type: "session", version: 3, id: "fake-session" };
+    writeFileSync(sessionFile, [header, ...entries].map(encode).join(""), { flag: "wx" });
+    persisted = true;
+  }
+}
+
+function addMessage(content) {
+  addEntry("message", { message: { role: "user", content, timestamp: 2 } });
 }
 
 function response(command, data) {
@@ -53,15 +88,25 @@ function handle(command) {
         write({ type: "test_get_state_received" });
         break;
       }
-      stateReads++;
       write(response(command, { sessionId: "fake-session", sessionFile, sessionName, model, thinkingLevel, isStreaming }));
       break;
+    case "get_entries": {
+      const index = entries.findIndex(({ id }) => id === command.since);
+      if (command.since !== undefined && (index === -1 || args.includes("--reject-first-cursor") && !rejectedCursor)) {
+        rejectedCursor = true;
+        write({ type: "response", id: command.id, command: command.type, success: false,
+          error: `Entry not found: ${command.since}` });
+      } else {
+        write(response(command, { entries: entries.slice(index + 1), leafId: entries.at(-1)?.id ?? null }));
+      }
+      break;
+    }
     case "get_messages":
       // A message that completes while the snapshot is being read is both in history and in the event stream.
       if (args.includes("--event-before-messages"))
         write({ type: "message_end", message: { role: "user", content: "Raced", timestamp: 2 } });
       write(response(command, {
-        messages: sessionFile ? [{ role: "user", content: `History ${stateReads}`, timestamp: 1 }] : [],
+        messages: entries.filter(({ type }) => type === "message").map(({ message }) => message),
       }));
       break;
     case "get_available_models":
@@ -72,10 +117,12 @@ function handle(command) {
       break;
     case "set_model":
       model = { ...model, provider: command.provider, id: command.modelId };
+      addEntry("model_change", { provider: command.provider, modelId: command.modelId });
       write(response(command, model));
       break;
     case "set_thinking_level":
       thinkingLevel = command.level;
+      addEntry("thinking_level_change", { thinkingLevel });
       write({ type: "thinking_level_changed", level: thinkingLevel }, response(command));
       break;
     case "abort":
@@ -133,16 +180,23 @@ function prompt(command) {
       { type: "extension_ui_request", id: "notify-id", method: "notify" },
       { type: "extension_ui_request", id: "dialog-id", method: "confirm", title: "Continue?" },
     );
+  } else if (command.message === "late-start") {
+    // pi may accept a prompt before agent_start (for example while an extension hook runs).
+    addMessage(command.message);
+    isStreaming = true;
+    write(response(command, { disposition: "started" }));
   } else if (command.message === "hold") {
+    addMessage(command.message);
     isStreaming = true;
     write({ type: "agent_start" }, response(command, { disposition: "started" }));
   } else if (command.message === "rename") {
     sessionName = "Renamed conversation";
+    addEntry("session_info", { name: sessionName });
     write({ type: "session_info_changed", name: sessionName }, response(command, { disposition: "handled" }));
   } else if (isStreaming) {
     write(response(command, { disposition: command.streamingBehavior === "followUp" ? "queued" : "handled" }));
   } else {
-    sessionFile ??= join(process.cwd(), "fake-persisted.jsonl");
+    addMessage(command.message);
     write(
       { type: "agent_start" },
       { type: "turn_start", futureValue: 42 },

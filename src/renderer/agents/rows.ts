@@ -6,7 +6,7 @@ import type {
   ToolResult,
   ToolResultMessage,
 } from "../../shared/pi";
-import type { AgentView } from "./reduce";
+import type { AgentView, Notice } from "./reduce";
 
 export type StepState = "pending" | "running" | "done" | "error";
 
@@ -20,7 +20,7 @@ export type Row = { key: string } & (
   | { kind: "text"; text: string; streaming: boolean }
   | { kind: "activity"; steps: Step[] }
   | { kind: "stopped"; error?: string }
-  | { kind: "notice"; text: string }
+  | { kind: "notice"; notice: Notice }
   | { kind: "exited"; reason?: string; sessionFile?: string }
 );
 
@@ -99,7 +99,7 @@ export function buildRows(view: AgentView): Row[] {
   if (view.streaming) assistant(view.streaming, "live", true);
   flush();
 
-  if (view.notice) rows.push({ kind: "notice", key: "notice", text: view.notice });
+  if (view.notice) rows.push({ kind: "notice", key: "notice", notice: view.notice });
   if (view.status === "exited")
     rows.push({ kind: "exited", key: "exited", reason: view.exitReason, sessionFile: view.sessionFile });
   return rows;

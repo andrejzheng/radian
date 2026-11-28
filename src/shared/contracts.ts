@@ -78,7 +78,17 @@ export type HostEvent =
   /** get_state changed: session file, name, model or thinking level. */
   | { type: "host_state"; sessionFile?: string; sessionName?: string; model?: PiModel; thinkingLevel?: string }
   /** An extension asked for a dialog Radian cannot show yet; it was answered as cancelled. */
-  | { type: "host_ui_cancelled"; method: string; title?: string };
+  | { type: "host_ui_cancelled"; method: string; title?: string }
+  /**
+   * Another writer (usually the pi terminal app) appended entries this agent's pi does not know.
+   * `reloadPending` is true while a run is still going; Radian reloads once it settles.
+   */
+  | { type: "host_external_change"; reloadPending: boolean }
+  /** pi was restarted on the same session file to pick up outside changes; replaces the conversation. */
+  | {
+      type: "host_reloaded";
+      snapshot: Omit<AgentSnapshot, "agentId" | "cwd">;
+    };
 
 /** Events for one agent, in order. Main batches them to keep IPC traffic low. */
 export interface AgentEventBatch {

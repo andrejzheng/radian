@@ -20,6 +20,12 @@ export interface ToolRun {
   durationMs?: number;
 }
 
+/** `info` reports normal behavior (a reload, compaction); `warning` needs the user's attention. */
+export interface Notice {
+  text: string;
+  tone: "info" | "warning";
+}
+
 export interface AgentView {
   agentId: string;
   cwd: string;
@@ -35,8 +41,8 @@ export interface AgentView {
   /** Live tool executions by toolCallId; completed ones also appear as toolResult messages. */
   tools: Record<string, ToolRun>;
   queue: { steering: string[]; followUp: string[] };
-  /** Latest transient notice (retry, compaction, cancelled dialog…). */
-  notice?: string;
+  /** Latest transient notice (retry, compaction, reload, cancelled dialog…). */
+  notice?: Notice;
   exitReason?: string;
 }
 
@@ -95,29 +101,36 @@ function applyDelta(message: AssistantMessage, event: AssistantMessageEvent): As
   return { ...message, content };
 }
 
-function describe(event: PiEvent | HostEvent): string | undefined {
+const info = (text: string): Notice => ({ text, tone: "info" });
+const warning = (text: string): Notice => ({ text, tone: "warning" });
+
+function describe(event: PiEvent | HostEvent): Notice | undefined {
   switch (event.type) {
     case "auto_retry_start": {
       const e = event as Extract<PiEvent, { type: "auto_retry_start" }>;
-      return `Retrying (${e.attempt}/${e.maxAttempts}): ${e.errorMessage}`;
+      return warning(`Retrying (${e.attempt}/${e.maxAttempts}): ${e.errorMessage}`);
     }
     case "auto_retry_end": {
       const e = event as Extract<PiEvent, { type: "auto_retry_end" }>;
-      return e.success ? undefined : `Retry failed: ${e.finalError ?? "unknown error"}`;
+      return e.success ? undefined : warning(`Retry failed: ${e.finalError ?? "unknown error"}`);
     }
     case "compaction_start":
-      return "Compacting context…";
+      return info("Compacting context…");
     case "compaction_end": {
       const e = event as Extract<PiEvent, { type: "compaction_end" }>;
-      return e.errorMessage ? `Compaction failed: ${e.errorMessage}` : undefined;
+      return e.errorMessage ? warning(`Compaction failed: ${e.errorMessage}`) : undefined;
     }
     case "extension_error": {
       const e = event as Extract<PiEvent, { type: "extension_error" }>;
-      return `Extension error: ${e.error}`;
+      return warning(`Extension error: ${e.error}`);
     }
+    case "host_external_change":
+      return info("This session also changed outside Radian, for example in the pi terminal app. Radian will reload it when pi finishes here.");
+    case "host_reloaded":
+      return info("Reloaded with changes made outside Radian.");
     case "host_ui_cancelled": {
       const e = event as Extract<HostEvent, { type: "host_ui_cancelled" }>;
-      return `An extension asked for a ${e.method} dialog${e.title ? ` (“${e.title}”)` : ""}; Radian cannot show it yet, so it was cancelled.`;
+      return warning(`An extension asked for a ${e.method} dialog${e.title ? ` (“${e.title}”)` : ""}; Radian cannot show it yet, so it was cancelled.`);
     }
   }
 }
@@ -132,6 +145,17 @@ export function reduce(view: AgentView, event: PiEvent | HostEvent, now = Date.n
     case "host_status": {
       const e = event as Extract<HostEvent, { type: "host_status" }>;
       return { ...view, status: e.status, exitReason: e.exitReason ?? view.exitReason };
+    }
+    case "host_reloaded": {
+      // pi restarted on the same file: its history is now the source of truth, live state starts over.
+      const { snapshot } = event as Extract<HostEvent, { type: "host_reloaded" }>;
+      return {
+        ...view,
+        ...snapshot,
+        streaming: undefined,
+        tools: {},
+        queue: { steering: [], followUp: [] },
+      };
     }
     case "host_state": {
       const { type: _, ...state } = event as Extract<HostEvent, { type: "host_state" }>;
@@ -192,9 +216,12 @@ export function reduce(view: AgentView, event: PiEvent | HostEvent, now = Date.n
       const e = event as Extract<PiEvent, { type: "thinking_level_changed" }>;
       return { ...view, thinkingLevel: e.level };
     }
+    case "agent_start":
+      // A new run makes earlier notices (reloads, retries, cancelled dialogs) stale.
+      return { ...view, notice: undefined };
     case "agent_settled":
       // A settled run cannot still be streaming; drop any partial pi never closed.
-      return { ...view, streaming: undefined, notice: view.notice?.startsWith("Compacting") ? undefined : view.notice };
+      return { ...view, streaming: undefined, notice: view.notice?.text.startsWith("Compacting") ? undefined : view.notice };
     default:
       return view;
   }
