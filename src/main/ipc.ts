@@ -1,5 +1,5 @@
 import { ipcMain, type BrowserWindow } from "electron";
-import { IPC, type Result } from "../shared/contracts";
+import { IPC, type Result, type SessionList } from "../shared/contracts";
 import { locatePi } from "./pi/locator";
 
 export function isTrustedSender(
@@ -15,6 +15,7 @@ export function isTrustedSender(
 
 export function registerIpcHandlers(
   getWindow: () => BrowserWindow | undefined,
+  listSessions: () => Promise<SessionList>,
 ): void {
   function handle(channel: string, fn: () => Promise<unknown>): void {
     ipcMain.handle(channel, async (event): Promise<Result<unknown>> => {
@@ -36,4 +37,5 @@ export function registerIpcHandlers(
   }
 
   handle(IPC.piStatus, locatePi);
+  handle(IPC.sessionsList, listSessions);
 }

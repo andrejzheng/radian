@@ -1,0 +1,117 @@
+import { IconChevronRight } from "@tabler/icons-react";
+import { useMemo, useState } from "react";
+import type { SessionSummary } from "../../../shared/contracts";
+import { displayPath, sessionTitle, useSessions } from "@/stores/sessions";
+import { cn } from "@/utils/cn";
+import { relativeTime } from "@/utils/time";
+
+const VISIBLE_PER_PROJECT = 5;
+
+interface Project {
+  cwd: string;
+  label: string;
+  sessions: SessionSummary[];
+}
+
+/** Groups by working directory; projects are ordered by their most recent session. */
+function groupByProject(sessions: SessionSummary[], home: string | undefined): Project[] {
+  const projects = new Map<string, Project>();
+  for (const session of sessions) {
+    let project = projects.get(session.cwd);
+    if (!project) {
+      const path = displayPath(session.cwd, home);
+      project = { cwd: session.cwd, label: path === "~" ? "~" : (path.split("/").at(-1) ?? path), sessions: [] };
+      projects.set(session.cwd, project);
+    }
+    project.sessions.push(session);
+  }
+  return [...projects.values()];
+}
+
+function SessionRow({ session }: { session: SessionSummary }) {
+  const selected = useSessions((s) => s.selected === session.file);
+  const select = useSessions((s) => s.select);
+  return (
+    <button
+      type="button"
+      onClick={() => select(session.file)}
+      title={sessionTitle(session)}
+      className={cn(
+        "group flex h-8 w-full items-center gap-2 rounded-md pr-2 pl-7 text-left text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+        selected ? "bg-secondary text-foreground" : "text-foreground/85 hover:bg-secondary/60",
+      )}
+    >
+      <span className={cn("min-w-0 flex-1 truncate", !session.supported && "text-muted-foreground")}>
+        {sessionTitle(session)}
+      </span>
+      <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
+        {relativeTime(session.updatedAt)}
+      </span>
+    </button>
+  );
+}
+
+function ProjectGroup({ project, home }: { project: Project; home?: string }) {
+  const [open, setOpen] = useState(true);
+  const [expanded, setExpanded] = useState(false);
+  const visible = expanded ? project.sessions : project.sessions.slice(0, VISIBLE_PER_PROJECT);
+  const hidden = project.sessions.length - visible.length;
+  return (
+    <div className="mb-1">
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        title={displayPath(project.cwd, home)}
+        aria-expanded={open}
+        className="flex h-7 w-full items-center gap-1 rounded-md px-1.5 text-left text-[12.5px] font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+      >
+        <IconChevronRight
+          className={cn("size-3.5 shrink-0 motion-safe:transition-transform", open && "rotate-90")}
+        />
+        <span className="truncate">{project.label}</span>
+      </button>
+      {open && (
+        <div className="flex flex-col gap-px">
+          {visible.map((session) => (
+            <SessionRow key={session.file} session={session} />
+          ))}
+          {hidden > 0 && (
+            <button
+              type="button"
+              onClick={() => setExpanded(true)}
+              className="h-7 rounded-md pl-7 text-left text-[12px] text-muted-foreground hover:text-foreground"
+            >
+              Show {hidden} more
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function SessionList() {
+  const { phase, sessions, root, home, error } = useSessions();
+  const projects = useMemo(() => groupByProject(sessions, home), [sessions, home]);
+  if (phase === "loading")
+    return <p className="px-2.5 text-[12.5px] text-muted-foreground">Loading sessions…</p>;
+  if (phase === "failed")
+    return (
+      <p className="px-2.5 text-[12.5px] leading-relaxed text-muted-foreground">
+        Could not read sessions: <span className="font-mono text-[11px]">{error}</span>
+      </p>
+    );
+  if (projects.length === 0)
+    return (
+      <p className="px-2.5 text-[12.5px] leading-relaxed text-muted-foreground">
+        No pi sessions yet in <span className="font-mono text-[11px] break-all">{root && displayPath(root, home)}</span>
+      </p>
+    );
+  return (
+    <>
+      {projects.map((project) => (
+        <ProjectGroup key={project.cwd} project={project} home={home} />
+      ))}
+    </>
+  );
+}

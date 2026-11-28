@@ -1,5 +1,6 @@
 import { IconMessagePlus, IconSearch } from "@tabler/icons-react";
 import type { ReactNode } from "react";
+import { SessionList } from "./session-list";
 
 function NavItem({ icon, label }: { icon: ReactNode; label: string }) {
   return (
@@ -24,14 +25,11 @@ export function Sidebar() {
         <NavItem icon={<IconMessagePlus />} label="New session" />
         <NavItem icon={<IconSearch />} label="Search" />
       </nav>
-      <div className="mt-5 px-4 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+      <div className="mt-5 px-4 pb-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
         Projects
       </div>
-      <div className="flex flex-1 flex-col px-4 pt-2 text-[13px] text-muted-foreground">
-        <p className="leading-relaxed">
-          pi sessions from <code className="font-mono text-xs">~/.pi/agent/sessions</code>{" "}
-          will be listed here, grouped by project.
-        </p>
+      <div className="min-h-0 flex-1 overflow-y-auto px-2 pt-1.5 pb-3">
+        <SessionList />
       </div>
     </aside>
   );

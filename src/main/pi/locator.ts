@@ -3,11 +3,10 @@ import { access, constants, stat } from "node:fs/promises";
 import { delimiter, join } from "node:path";
 import { promisify } from "node:util";
 import semver from "semver";
-import { shellEnv } from "shell-env";
 import { MIN_PI_VERSION, type PiStatus } from "../../shared/contracts";
+import { userEnvironment } from "../platform/user-env";
 
 const run = promisify(execFile);
-const SHELL_TIMEOUT_MS = 5_000;
 const VERSION_TIMEOUT_MS = 10_000;
 
 /** X_OK also passes for searchable directories, so require a file (symlinks are followed). */
@@ -61,29 +60,6 @@ export function classify(
   if (semver.lt(version, minimum))
     return { state: "outdated", path, version, minimum };
   return { state: "ready", path, version };
-}
-
-/**
- * Apps launched from Finder or the Dock do not inherit the user's shell PATH,
- * so pi installed through npm, nvm or bun is only visible via the login shell.
- * A hanging shell startup script must not block detection forever.
- */
-async function userEnvironment(): Promise<NodeJS.ProcessEnv> {
-  let timer: NodeJS.Timeout | undefined;
-  const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () => reject(new Error(`login shell did not answer within ${SHELL_TIMEOUT_MS} ms`)),
-      SHELL_TIMEOUT_MS,
-    );
-  });
-  try {
-    return { ...process.env, ...(await Promise.race([shellEnv(), deadline])) };
-  } catch (error) {
-    console.error("[pi] using inherited environment:", error);
-    return process.env;
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 /** Resolved on every call: an nvm switch can move or remove pi at any time. */

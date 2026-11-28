@@ -46,7 +46,12 @@ pi --mode rpc（用户安装的 pi）
   - 运行 `pi --version`，低于最低支持版本就提示升级。
   - 找不到 pi 时显示引导页，给出安装命令和文档链接，不替用户安装。
 - **SessionIndex**
-  - RPC 没有列出会话的命令，由 Radian 自己扫描 pi 的会话目录。目录结构：`~/.pi/agent/sessions/--<cwd>--/<timestamp>_<session-id>.jsonl`，其中 `<cwd>` 去掉开头的分隔符，`/`、`\`、`:` 替换成 `-`。
+  - RPC 没有列出会话的命令，由 Radian 自己扫描 pi 的会话目录。默认结构：`~/.pi/agent/sessions/--<cwd>--/<timestamp>_<session-id>.jsonl`，其中 `<cwd>` 去掉开头的分隔符，`/`、`\`、`:` 替换成 `-`。这个目录名是有损的（原路径里的 `-` 无法还原），所以工作目录一律取文件头里的 `cwd`。
+  - 会话目录按 pi 自己的优先级确定（pi 1.7.0 的 `docs/sessions.md`、`docs/settings.md`）：环境变量 `PI_CODING_AGENT_SESSION_DIR` → 用户级 `settings.json` 的 `sessionDir` → `<agentDir>/sessions`（agentDir 取 `PI_CODING_AGENT_DIR`，默认 `~/.pi/agent`）。环境变量从登录 shell 读取。
+  - 已知限制：项目级 `.pi/settings.json` 也可以设置 `sessionDir`，把某个项目的会话存到别处，全局扫描看不到这些会话。等有需要时，再按"最近用过的项目"补充扫描。
+  - 扫描是递归的（最多 3 层），不依赖 `--<cwd>--` 这层目录结构，自定义 `sessionDir` 也能用。子 agent 的会话嵌在更深的 `run-*/` 目录里，因此不会出现在主列表中，这是有意的。
+  - 会话目录在启动时解析一次。运行中修改 `sessionDir` 或相关环境变量，要重启 Radian 才生效：每次刷新都重新起登录 shell，代价不值得。
+  - 单个文件或子目录读不了（权限问题）就跳过并记日志，不影响整个列表；根目录本身读不了才报错。配置的根目录可以是符号链接，嵌套的符号链接不跟随。
   - 只解析文件头（`{"type":"session","version":3,...}`）和列表需要的摘要：会话名、首条用户消息、修改时间。
   - 用文件监听感知 TUI 新建或更新的会话。
   - 解析要宽容：跳过不认识的 entry 类型；遇到不认识的会话 `version`，就只读打开。

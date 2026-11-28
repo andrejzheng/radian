@@ -4,6 +4,7 @@ import { Inspector } from "./components/shell/inspector";
 import { Sidebar } from "./components/shell/sidebar";
 import { useLayout } from "./stores/layout";
 import { usePi } from "./stores/pi";
+import { useSessions } from "./stores/sessions";
 
 export function App() {
   const { sidebar, inspector } = useLayout();
@@ -11,6 +12,18 @@ export function App() {
   useEffect(() => {
     void check();
   }, [check]);
+  useEffect(() => {
+    const { load, receive } = useSessions.getState();
+    void load();
+    // The main process watches the session directory; focus also refreshes in case watching is not possible yet.
+    const unsubscribe = window.radian.sessions.onChanged(receive);
+    const onFocus = () => void load();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      unsubscribe();
+      window.removeEventListener("focus", onFocus);
+    };
+  }, []);
   return (
     <div className="flex h-full">
       {sidebar && <Sidebar />}

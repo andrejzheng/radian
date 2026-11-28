@@ -1,6 +1,11 @@
 import { app, BrowserWindow } from "electron";
+import { homedir } from "node:os";
 import { join } from "node:path";
+import { IPC, type SessionList } from "../shared/contracts";
 import { registerIpcHandlers } from "./ipc";
+import { userEnvironment } from "./platform/user-env";
+import { SessionIndex } from "./sessions";
+import { readSessionRoot } from "./sessions/root";
 
 let mainWindow: BrowserWindow | undefined;
 
@@ -53,7 +58,17 @@ else {
     if (process.platform !== "darwin") app.quit();
   });
   void app.whenReady().then(async () => {
-    registerIpcHandlers(() => mainWindow);
+    const withHome = (list: Omit<SessionList, "home">): SessionList => ({ ...list, home: homedir() });
+    const sessions = new SessionIndex(async () => {
+      const env = await userEnvironment();
+      return readSessionRoot(env, env.HOME || homedir());
+    }, (list) => {
+      const win = mainWindow;
+      if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return;
+      win.webContents.send(IPC.sessionsChanged, withHome(list));
+    });
+    app.once("before-quit", () => sessions.dispose());
+    registerIpcHandlers(() => mainWindow, async () => withHome(await sessions.list()));
     await createWindow();
     app.on("activate", () => {
       if (!mainWindow) void createWindow();
