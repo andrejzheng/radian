@@ -7,11 +7,8 @@ interface SessionsState {
   home?: string;
   sessions: SessionSummary[];
   error?: string;
-  /** File path of the selected session. */
-  selected?: string;
   load(): Promise<void>;
   receive(list: SessionList): void;
-  select(file: string): void;
 }
 
 export const useSessions = create<SessionsState>((set) => ({
@@ -29,9 +26,6 @@ export const useSessions = create<SessionsState>((set) => ({
   },
   receive(list) {
     set({ phase: "ready", ...list, error: undefined });
-  },
-  select(file) {
-    set({ selected: file });
   },
 }));
 

@@ -1,6 +1,7 @@
 import { IconChevronRight } from "@tabler/icons-react";
 import { useMemo, useState } from "react";
 import type { SessionSummary } from "../../../shared/contracts";
+import { useAgents } from "@/stores/agents";
 import { displayPath, sessionTitle, useSessions } from "@/stores/sessions";
 import { cn } from "@/utils/cn";
 import { relativeTime } from "@/utils/time";
@@ -29,12 +30,14 @@ function groupByProject(sessions: SessionSummary[], home: string | undefined): P
 }
 
 function SessionRow({ session }: { session: SessionSummary }) {
-  const selected = useSessions((s) => s.selected === session.file);
-  const select = useSessions((s) => s.select);
+  const selected = useAgents(
+    (s) => s.opening === session.file || (!!s.active && s.agents[s.active]?.sessionFile === session.file),
+  );
+  const open = useAgents((s) => s.open);
   return (
     <button
       type="button"
-      onClick={() => select(session.file)}
+      onClick={() => void open(session.file)}
       title={sessionTitle(session)}
       className={cn(
         "group flex h-8 w-full items-center gap-2 rounded-md pr-2 pl-7 text-left text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring/50",

@@ -1,3 +1,5 @@
+import type { AgentMessage, PiEvent, PiModel } from "./pi";
+
 /** Oldest pi release whose RPC protocol Radian was written against. */
 export const MIN_PI_VERSION = "1.5.2";
 
@@ -43,11 +45,63 @@ export interface SessionList {
   sessions: SessionSummary[];
 }
 
+/** Lifecycle of one `pi --mode rpc` process owned by Radian. */
+export type AgentStatus = "starting" | "idle" | "running" | "exited";
+
+/** One running pi process, identified by a Radian-side id (not the pi session id). */
+export interface AgentSnapshot {
+  agentId: string;
+  cwd: string;
+  /** Session file pi reports; may be absent until a new session is first written. */
+  sessionFile?: string;
+  sessionName?: string;
+  status: AgentStatus;
+  model?: PiModel;
+  thinkingLevel?: string;
+  /** Conversation on the active branch when the snapshot was taken (`get_messages`). */
+  messages: AgentMessage[];
+  /** Why the process exited, including the tail of stderr when it crashed. */
+  exitReason?: string;
+}
+
+export interface ModelChoices {
+  models: PiModel[];
+  current?: PiModel;
+  thinkingLevel?: string;
+  /** Levels the current model supports (`get_available_thinking_levels`). */
+  thinkingLevels: string[];
+}
+
+/** Host-level changes Radian adds next to pi's own session events. */
+export type HostEvent =
+  | { type: "host_status"; status: AgentStatus; exitReason?: string }
+  /** get_state changed: session file, name, model or thinking level. */
+  | { type: "host_state"; sessionFile?: string; sessionName?: string; model?: PiModel; thinkingLevel?: string }
+  /** An extension asked for a dialog Radian cannot show yet; it was answered as cancelled. */
+  | { type: "host_ui_cancelled"; method: string; title?: string };
+
+/** Events for one agent, in order. Main batches them to keep IPC traffic low. */
+export interface AgentEventBatch {
+  agentId: string;
+  events: (PiEvent | HostEvent)[];
+}
+
 export const IPC = {
   piStatus: "pi:status",
   sessionsList: "sessions:list",
   /** Main → renderer push carrying a full SessionList. */
   sessionsChanged: "sessions:changed",
+  agentsOpen: "agents:open",
+  agentsCreate: "agents:create",
+  agentsPickDirectory: "agents:pick-directory",
+  agentsPrompt: "agents:prompt",
+  agentsAbort: "agents:abort",
+  agentsModels: "agents:models",
+  agentsSetModel: "agents:set-model",
+  agentsSetThinkingLevel: "agents:set-thinking-level",
+  agentsClose: "agents:close",
+  /** Main → renderer push carrying an AgentEventBatch. */
+  agentsEvents: "agents:events",
 } as const;
 
 export interface RadianApi {
@@ -58,5 +112,26 @@ export interface RadianApi {
     list(): Promise<Result<SessionList>>;
     /** Returns an unsubscribe function. */
     onChanged(callback: (list: SessionList) => void): () => void;
+  };
+  agents: {
+    /** Opens a saved session, reusing its process when one is already running. */
+    open(input: { file: string }): Promise<Result<AgentSnapshot>>;
+    /** Starts a new session in a working directory. */
+    create(input: { cwd: string }): Promise<Result<AgentSnapshot>>;
+    /** Native folder picker; undefined when cancelled. */
+    pickDirectory(): Promise<Result<string | undefined>>;
+    /** While running, `streamingBehavior` is required (pi rejects it otherwise). */
+    prompt(input: {
+      agentId: string;
+      message: string;
+      streamingBehavior?: "steer" | "followUp";
+    }): Promise<Result<{ disposition: "started" | "queued" | "handled" }>>;
+    abort(input: { agentId: string }): Promise<Result<null>>;
+    models(input: { agentId: string }): Promise<Result<ModelChoices>>;
+    setModel(input: { agentId: string; provider: string; modelId: string }): Promise<Result<null>>;
+    setThinkingLevel(input: { agentId: string; level: string }): Promise<Result<null>>;
+    close(input: { agentId: string }): Promise<Result<null>>;
+    /** Returns an unsubscribe function. */
+    onEvents(callback: (batch: AgentEventBatch) => void): () => void;
   };
 }

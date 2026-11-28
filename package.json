@@ -15,13 +15,17 @@
   },
   "dependencies": {
     "@base-ui/react": "1.8.0",
+    "@streamdown/cjk": "1.0.5",
+    "@streamdown/code": "2.0.1",
     "@tabler/icons-react": "3.46.0",
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
     "react": "19.2.8",
     "react-dom": "19.2.8",
+    "react-virtuoso": "4.18.24",
     "semver": "7.8.6",
     "shell-env": "4.0.3",
+    "streamdown": "2.8.1",
     "tailwind-merge": "3.6.0",
     "zustand": "5.0.14"
   },

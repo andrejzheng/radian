@@ -1,13 +1,30 @@
 import { app, BrowserWindow } from "electron";
+import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { IPC, type SessionList } from "../shared/contracts";
+import { AgentHost } from "./agents/host";
 import { registerIpcHandlers } from "./ipc";
+import { locatePi } from "./pi/locator";
 import { userEnvironment } from "./platform/user-env";
 import { SessionIndex } from "./sessions";
 import { readSessionRoot } from "./sessions/root";
 
 let mainWindow: BrowserWindow | undefined;
+
+async function loadPiRuntime(): Promise<{ path: string; env: NodeJS.ProcessEnv }> {
+  const [status, env] = await Promise.all([locatePi(), userEnvironment()]);
+  switch (status.state) {
+    case "ready":
+      return { path: status.path, env };
+    case "missing":
+      throw new Error(`pi was not found. Install pi ${status.minimum} or newer and add it to your PATH.`);
+    case "outdated":
+      throw new Error(`pi ${status.version} at ${status.path} is too old. Update to pi ${status.minimum} or newer.`);
+    case "unrecognized":
+      throw new Error(`Could not determine the pi version at ${status.path}. Radian needs pi ${status.minimum} or newer.`);
+  }
+}
 
 async function createWindow(): Promise<void> {
   const developmentUrl =
@@ -67,11 +84,38 @@ else {
       if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return;
       win.webContents.send(IPC.sessionsChanged, withHome(list));
     });
-    app.once("before-quit", () => sessions.dispose());
-    registerIpcHandlers(() => mainWindow, async () => withHome(await sessions.list()));
+    const agents = new AgentHost({
+      loadRuntime: loadPiRuntime,
+      spawn: (path, args, options) => spawn(path, args, { ...options, stdio: "pipe" }),
+      findSession: async (file) => (await sessions.list()).sessions.find((session) => session.file === file),
+      onEvents: (batch) => {
+        const win = mainWindow;
+        if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return;
+        win.webContents.send(IPC.agentsEvents, batch);
+      },
+    });
+    let quitting = false;
+    let readyToQuit = false;
+    app.on("before-quit", (event) => {
+      if (readyToQuit) return;
+      event.preventDefault();
+      if (quitting) return;
+      quitting = true;
+      sessions.dispose();
+      const finishQuit = () => {
+        if (readyToQuit) return;
+        readyToQuit = true;
+        clearTimeout(deadline);
+        app.quit();
+      };
+      const deadline = setTimeout(finishQuit, 10_000);
+      void agents.closeAll().catch((error) => console.error("[agents] could not close pi sessions:", error))
+        .finally(finishQuit);
+    });
+    registerIpcHandlers(() => mainWindow, async () => withHome(await sessions.list()), agents);
     await createWindow();
     app.on("activate", () => {
-      if (!mainWindow) void createWindow();
+      if (!quitting && !mainWindow) void createWindow();
     });
   });
 }

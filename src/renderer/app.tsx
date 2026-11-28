@@ -4,6 +4,7 @@ import { Inspector } from "./components/shell/inspector";
 import { Sidebar } from "./components/shell/sidebar";
 import { useLayout } from "./stores/layout";
 import { usePi } from "./stores/pi";
+import { useAgents } from "./stores/agents";
 import { useSessions } from "./stores/sessions";
 
 export function App() {
@@ -17,10 +18,12 @@ export function App() {
     void load();
     // The main process watches the session directory; focus also refreshes in case watching is not possible yet.
     const unsubscribe = window.radian.sessions.onChanged(receive);
+    const unsubscribeAgents = window.radian.agents.onEvents(useAgents.getState().receive);
     const onFocus = () => void load();
     window.addEventListener("focus", onFocus);
     return () => {
       unsubscribe();
+      unsubscribeAgents();
       window.removeEventListener("focus", onFocus);
     };
   }, []);

@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
-import { IPC, type RadianApi, type SessionList } from "../shared/contracts";
+import { IPC, type AgentEventBatch, type RadianApi, type SessionList } from "../shared/contracts";
 
 const api: RadianApi = {
   pi: {
@@ -11,6 +11,22 @@ const api: RadianApi = {
       const listener = (_event: IpcRendererEvent, list: SessionList) => callback(list);
       ipcRenderer.on(IPC.sessionsChanged, listener);
       return () => { ipcRenderer.removeListener(IPC.sessionsChanged, listener); };
+    },
+  },
+  agents: {
+    open: (input) => ipcRenderer.invoke(IPC.agentsOpen, input),
+    create: (input) => ipcRenderer.invoke(IPC.agentsCreate, input),
+    pickDirectory: () => ipcRenderer.invoke(IPC.agentsPickDirectory),
+    prompt: (input) => ipcRenderer.invoke(IPC.agentsPrompt, input),
+    abort: (input) => ipcRenderer.invoke(IPC.agentsAbort, input),
+    models: (input) => ipcRenderer.invoke(IPC.agentsModels, input),
+    setModel: (input) => ipcRenderer.invoke(IPC.agentsSetModel, input),
+    setThinkingLevel: (input) => ipcRenderer.invoke(IPC.agentsSetThinkingLevel, input),
+    close: (input) => ipcRenderer.invoke(IPC.agentsClose, input),
+    onEvents(callback) {
+      const listener = (_event: IpcRendererEvent, batch: AgentEventBatch) => callback(batch);
+      ipcRenderer.on(IPC.agentsEvents, listener);
+      return () => { ipcRenderer.removeListener(IPC.agentsEvents, listener); };
     },
   },
 };

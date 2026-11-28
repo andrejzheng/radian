@@ -1,5 +1,7 @@
-import { ipcMain, type BrowserWindow } from "electron";
+import { dialog, ipcMain, type BrowserWindow } from "electron";
 import { IPC, type Result, type SessionList } from "../shared/contracts";
+import { agentInput } from "./agent-input";
+import type { AgentHost } from "./agents/host";
 import { locatePi } from "./pi/locator";
 
 export function isTrustedSender(
@@ -16,13 +18,16 @@ export function isTrustedSender(
 export function registerIpcHandlers(
   getWindow: () => BrowserWindow | undefined,
   listSessions: () => Promise<SessionList>,
+  agents: AgentHost,
 ): void {
-  function handle(channel: string, fn: () => Promise<unknown>): void {
-    ipcMain.handle(channel, async (event): Promise<Result<unknown>> => {
-      if (!isTrustedSender(event, getWindow()))
+  function handle(channel: string, fn: (input: unknown, window: BrowserWindow) => Promise<unknown>): void {
+    ipcMain.handle(channel, async (event, ...args: unknown[]): Promise<Result<unknown>> => {
+      const window = getWindow();
+      if (!window || !isTrustedSender(event, window))
         throw new Error("Untrusted IPC sender");
       try {
-        return { ok: true, data: await fn() };
+        if (args.length > 1) throw new Error("IPC command takes at most one input");
+        return { ok: true, data: await fn(args[0], window) };
       } catch (error) {
         console.error(`[ipc] ${channel}`, error);
         return {
@@ -38,4 +43,28 @@ export function registerIpcHandlers(
 
   handle(IPC.piStatus, locatePi);
   handle(IPC.sessionsList, listSessions);
+  handle(IPC.agentsOpen, (input) => agents.open(agentInput.open(input).file));
+  handle(IPC.agentsCreate, (input) => agents.create(agentInput.create(input).cwd));
+  handle(IPC.agentsPickDirectory, async (input, window) => {
+    agentInput.pickDirectory(input);
+    const { canceled, filePaths } = await dialog.showOpenDialog(window, {
+      properties: ["openDirectory", "createDirectory"],
+    });
+    return canceled ? undefined : filePaths[0];
+  });
+  handle(IPC.agentsPrompt, (input) => {
+    const { agentId, message, streamingBehavior } = agentInput.prompt(input);
+    return agents.prompt(agentId, message, streamingBehavior);
+  });
+  handle(IPC.agentsAbort, (input) => agents.abort(agentInput.agent(input).agentId));
+  handle(IPC.agentsModels, (input) => agents.models(agentInput.agent(input).agentId));
+  handle(IPC.agentsSetModel, (input) => {
+    const { agentId, provider, modelId } = agentInput.setModel(input);
+    return agents.setModel(agentId, provider, modelId);
+  });
+  handle(IPC.agentsSetThinkingLevel, (input) => {
+    const { agentId, level } = agentInput.setThinkingLevel(input);
+    return agents.setThinkingLevel(agentId, level);
+  });
+  handle(IPC.agentsClose, (input) => agents.close(agentInput.agent(input).agentId));
 }
