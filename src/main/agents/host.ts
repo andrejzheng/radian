@@ -8,20 +8,15 @@ import type {
   AgentStatus,
   ModelChoices,
   SessionSummary,
+  UiAnswer,
 } from "../../shared/contracts";
 import type { AgentMessage, PiEvent, PiModel, PiState } from "../../shared/pi";
 import { RpcClient, rpcExitReason } from "./rpc-client";
 import { SessionMonitor, type WatchSessionDirectory } from "./session-monitor";
+import { UiBroker, type UiClock } from "./ui-broker";
 
 const BATCH_DELAY_MS = 16;
 const IDLE_TIMEOUT_MS = 10 * 60_000;
-const DIALOG_METHODS = new Set(["select", "confirm", "input", "editor"]);
-
-interface AgentClock {
-  now(): number;
-  setTimeout(callback: () => void, delay: number): NodeJS.Timeout;
-  clearTimeout(timer: NodeJS.Timeout | undefined): void;
-}
 
 interface AgentHostOptions {
   loadRuntime: () => Promise<{ path: string; env: NodeJS.ProcessEnv }>;
@@ -32,7 +27,7 @@ interface AgentHostOptions {
   ) => ChildProcessWithoutNullStreams;
   findSession: (file: string) => Promise<SessionSummary | undefined>;
   onEvents: (batch: AgentEventBatch) => void;
-  clock?: AgentClock;
+  clock?: UiClock;
   watchSessionDirectory?: WatchSessionDirectory;
 }
 
@@ -44,6 +39,7 @@ interface Agent {
   /** Counts agent_settled events, to tell whether a run finished before its prompt response arrived. */
   settles: number;
   rpc: RpcClient;
+  ui: UiBroker;
   status: AgentStatus;
   exitReason?: string;
   state?: PiState;
@@ -77,7 +73,7 @@ function publicModel({ id, name, provider, reasoning, contextWindow }: PiModel):
 export class AgentHost {
   private readonly agents = new Map<string, Agent>();
   private readonly opening = new Map<string, Promise<AgentSnapshot>>();
-  private readonly clock: AgentClock;
+  private readonly clock: UiClock;
   private shuttingDown?: Promise<void>;
 
   constructor(private readonly options: AgentHostOptions) {
@@ -125,7 +121,9 @@ export class AgentHost {
     return this.command(agentId, async (rpc, agent) => {
       const settles = agent.settles;
       const result = await rpc.request<{ disposition: "started" | "queued" | "handled" }>(
-        "prompt", { message, streamingBehavior },
+        // An extension command (`/name`) answers only once its handler returns, which can mean
+        // waiting for the user to answer one of its dialogs. Process exit still rejects it.
+        "prompt", { message, streamingBehavior }, { timeoutMs: false },
       );
       // pi answers before agent_start; treat the turn as running now so nothing reloads pi under it,
       // unless the whole run already settled before the response arrived.
@@ -138,7 +136,23 @@ export class AgentHost {
   }
 
   async abort(agentId: string): Promise<null> {
-    await this.command(agentId, (rpc) => rpc.request("abort"));
+    await this.command(agentId, async (rpc, agent) => {
+      agent.ui.cancelPending(rpc);
+      // Hooks that run while pi stops (agent_end) may ask again; pi would wait for that answer first.
+      agent.ui.cancelNew = true;
+      try {
+        return await rpc.request("abort");
+      } finally {
+        agent.ui.cancelNew = false;
+      }
+    });
+    return null;
+  }
+
+  async answerDialog(agentId: string, dialogId: string, answer: UiAnswer): Promise<null> {
+    const dialog = this.agents.get(agentId)?.ui.findDialog(dialogId);
+    if (!dialog) throw new Error("This dialog is no longer waiting for an answer");
+    await this.command(agentId, (rpc, agent) => agent.ui.answer(rpc, dialog, answer));
     return null;
   }
 
@@ -199,6 +213,10 @@ export class AgentHost {
       id,
       cwd,
       rpc,
+      ui: new UiBroker(this.clock, (event) => this.enqueue(agent, event), () => {
+        this.scheduleIdleClose(agent);
+        this.handlePendingReload(agent);
+      }),
       status: "starting",
       stateRequests: 0,
       appliedState: 0,
@@ -238,13 +256,10 @@ export class AgentHost {
         const agent = currentAgent();
         if (agent) this.onPiEvent(agent, event);
       },
-      onExtensionUi: ({ id, method, title }) => {
+      onExtensionUi: (request) => {
         const agent = currentAgent();
-        if (!agent || agent.closing || !DIALOG_METHODS.has(method)) return;
-        void rpc.send({ type: "extension_ui_response", id, cancelled: true }).catch((error) =>
-          console.warn("[agents] could not cancel pi dialog:", error),
-        );
-        this.enqueue(agent, { type: "host_ui_cancelled", method, title });
+        if (!agent || agent.closing || agent.status === "exited") return;
+        agent.ui.receive(request, rpc);
       },
       onExit: (exit) => {
         const agent = currentAgent();
@@ -298,7 +313,7 @@ export class AgentHost {
     const { sessionFile, sessionName, model, thinkingLevel } = agent.state ?? state;
     const status = agent.status === "starting" ? (agent.isStreaming ? "running" : "idle") : agent.status;
     return { agentId: agent.id, cwd: agent.cwd, sessionFile, sessionName, model, thinkingLevel,
-      status, messages };
+      status, messages, ui: agent.ui.snapshot() };
   }
 
   private async refreshState(agent: Agent): Promise<PiState> {
@@ -365,9 +380,11 @@ export class AgentHost {
 
   private handlePendingReload(agent: Agent): void {
     if (!agent.reloadPending || agent.reloading || agent.closing) return;
-    if (agent.status === "running" && agent.reloadPending === "detected") {
-      agent.reloadPending = "notified";
-      this.enqueue(agent, { type: "host_external_change", reloadPending: true });
+    if (agent.status === "running" || agent.ui.hasDialogs) {
+      if (agent.reloadPending === "detected") {
+        agent.reloadPending = "notified";
+        this.enqueue(agent, { type: "host_external_change", reloadPending: true });
+      }
     } else if (agent.status === "idle" && agent.commands === 0 && agent.monitor) {
       void this.reload(agent, agent.monitor.file);
     }
@@ -376,6 +393,7 @@ export class AgentHost {
   private async reload(agent: Agent, file: string): Promise<void> {
     const oldRpc = agent.rpc;
     agent.reloading = oldRpc;
+    agent.ui.clear();
     this.stopMonitoring(agent);
     this.setStatus(agent, "starting");
     try {
@@ -409,7 +427,10 @@ export class AgentHost {
     if (agent.status === status) return;
     agent.status = status;
     agent.exitReason = exitReason;
-    if (status === "exited") this.stopMonitoring(agent);
+    if (status === "exited") {
+      this.stopMonitoring(agent);
+      agent.ui.clear();
+    }
     this.enqueue(agent, { type: "host_status", status, exitReason });
     this.scheduleIdleClose(agent);
   }
@@ -436,7 +457,7 @@ export class AgentHost {
   private scheduleIdleClose(agent: Agent): void {
     this.clock.clearTimeout(agent.idleTimer);
     agent.idleTimer = undefined;
-    if (agent.status !== "idle" || agent.closing) return;
+    if (agent.status !== "idle" || agent.closing || agent.ui.hasDialogs) return;
     const remaining = IDLE_TIMEOUT_MS - (this.clock.now() - agent.lastCommandAt);
     agent.idleTimer = this.clock.setTimeout(() => {
       agent.idleTimer = undefined;
@@ -447,6 +468,7 @@ export class AgentHost {
   private closeAgent(agent: Agent): Promise<void> {
     this.clock.clearTimeout(agent.idleTimer);
     agent.idleTimer = undefined;
+    agent.ui.clear();
     this.stopMonitoring(agent);
     agent.closing ??= agent.rpc.close().finally(() => {
       this.setStatus(agent, "exited", "The pi agent was closed");

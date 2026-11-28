@@ -42,4 +42,28 @@ describe("agent IPC input", () => {
     expect(() => agentInput.open({ file: "/a.jsonl", cwd: "/other" })).toThrow("unexpected field");
     expect(() => agentInput.pickDirectory({})).toThrow("does not take any input");
   });
+
+  it.each([{ value: "" }, { value: "  keep spaces\n" }, { confirmed: false }, { confirmed: true }, { cancelled: true }])(
+    "accepts a dialog answer %j",
+    (answer) => {
+      const input = { agentId: "a", dialogId: "d", answer };
+      expect(agentInput.answerDialog(input)).toStrictEqual(input);
+    },
+  );
+
+  it.each([
+    undefined, null, false, "value", [], {}, { value: 1 }, { confirmed: "false" }, { cancelled: false },
+    { value: "", confirmed: true }, { value: "", extra: undefined }, { cancelled: true, value: undefined },
+  ])("rejects a malformed dialog answer %j", (answer) => {
+    expect(() => agentInput.answerDialog({ agentId: "a", dialogId: "d", answer })).toThrow();
+  });
+
+  it("requires both dialog command IDs and rejects extra input fields", () => {
+    const answer = { cancelled: true };
+    expect(() => agentInput.answerDialog({ agentId: " ", dialogId: "d", answer })).toThrow('"agentId"');
+    expect(() => agentInput.answerDialog({ agentId: "a", dialogId: 1, answer })).toThrow('"dialogId"');
+    expect(() => agentInput.answerDialog({ agentId: "a", answer })).toThrow('"dialogId"');
+    expect(() => agentInput.answerDialog({ agentId: "a", dialogId: "d", answer, other: true }))
+      .toThrow("unexpected field");
+  });
 });

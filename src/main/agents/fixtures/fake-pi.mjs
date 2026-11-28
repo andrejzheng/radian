@@ -25,7 +25,6 @@ let model = {
 };
 let held;
 let frameTail;
-let dialog;
 
 function encode(record) {
   return `${JSON.stringify(record)}\n`;
@@ -127,16 +126,15 @@ function handle(command) {
       break;
     case "abort":
       isStreaming = false;
+      if (args.includes("--dialog-on-abort"))
+        write({ type: "extension_ui_request", id: "late-dialog", method: "confirm", title: "Stop anyway?" });
       write({ type: "agent_settled", aborted: true }, response(command));
       break;
     case "prompt":
       prompt(command);
       break;
     case "extension_ui_response":
-      if (dialog) {
-        write({ type: "test_ui_response", response: command }, response(dialog, { disposition: "handled" }));
-        dialog = undefined;
-      }
+      write({ type: "test_ui_response", response: command });
       break;
     case "frame": {
       const body = Buffer.from(`${JSON.stringify(response(command, "a\u2028b\u2029界"))}\r\n`);
@@ -174,12 +172,15 @@ function handle(command) {
 }
 
 function prompt(command) {
-  if (command.message === "dialog") {
-    dialog = command;
+  if (command.message.startsWith("ui ")) {
+    const requests = JSON.parse(command.message.slice(3));
     write(
-      { type: "extension_ui_request", id: "notify-id", method: "notify" },
-      { type: "extension_ui_request", id: "dialog-id", method: "confirm", title: "Continue?" },
+      ...requests.map((request) => ({ type: "extension_ui_request", ...request })),
+      response(command, { disposition: "handled" }),
     );
+  } else if (command.message === "settle") {
+    isStreaming = false;
+    write({ type: "agent_settled", aborted: false }, response(command, { disposition: "handled" }));
   } else if (command.message === "late-start") {
     // pi may accept a prompt before agent_start (for example while an extension hook runs).
     addMessage(command.message);

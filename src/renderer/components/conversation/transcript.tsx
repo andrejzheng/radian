@@ -9,7 +9,7 @@ import type {
   TextContent,
   UserMessage,
 } from "../../../shared/pi";
-import type { AgentView } from "@/agents/reduce";
+import type { AgentView, Notice } from "@/agents/reduce";
 import { buildRows, type Row } from "@/agents/rows";
 import { Button } from "@/components/ui/button";
 import { useAgents } from "@/stores/agents";
@@ -94,19 +94,23 @@ function RowView({ row }: { row: Row }) {
     case "exited":
       return <Exited reason={row.reason} sessionFile={row.sessionFile} />;
     case "notice":
-      return (
-        <p
-          className={`flex items-start gap-2 text-[13px] ${row.notice.tone === "warning" ? "text-warning" : "text-muted-foreground"}`}
-        >
-          {row.notice.tone === "warning" ? (
-            <IconAlertTriangle className="mt-0.5 size-4 shrink-0" />
-          ) : (
-            <IconInfoCircle className="mt-0.5 size-4 shrink-0" />
-          )}
-          {row.notice.text}
-        </p>
-      );
+      return <NoticeLine notice={row.notice} />;
   }
+}
+
+const toneClass = { info: "text-muted-foreground", warning: "text-warning", error: "text-destructive" } as const;
+
+export function NoticeLine({ notice }: { notice: Notice }) {
+  return (
+    <p className={`flex items-start gap-2 text-[13px] ${toneClass[notice.tone]}`}>
+      {notice.tone !== "info" ? (
+        <IconAlertTriangle className="mt-0.5 size-4 shrink-0" />
+      ) : (
+        <IconInfoCircle className="mt-0.5 size-4 shrink-0" />
+      )}
+      {notice.text}
+    </p>
+  );
 }
 
 /** pi stopped: idle for 10 minutes (exit code 0) or crashed. Either way the session can be reopened. */

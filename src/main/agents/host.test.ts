@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentEventBatch, SessionSummary } from "../../shared/contracts";
+import type { AgentEventBatch, SessionSummary, UiAnswer, UiDialog } from "../../shared/contracts";
 import { AgentHost } from "./host";
 
 const fixture = fileURLToPath(new URL("./fixtures/fake-pi.mjs", import.meta.url));
@@ -14,8 +14,13 @@ const idleMs = 10 * 60_000;
 const header = { type: "session", version: 3, id: "session-id" };
 const sessionInfo = { type: "session_info", id: "name", parentId: null, name: "Saved conversation" };
 const history = message("history", "History 1", sessionInfo.id);
+const emptyUi = { dialogs: [], statuses: {}, widgets: {} };
+const select = { id: "select", method: "select", title: "Pick a colour", options: ["red", "blue"] } as const;
+const confirm = { id: "confirm", method: "confirm", title: "Continue?", message: "This will take a while." } as const;
+const input = { id: "input", method: "input", title: "Name?", placeholder: "Jane" } as const;
+const editor = { id: "editor", method: "editor", title: "Edit notes", prefill: "First line\n" } as const;
 
-function message(id: string, content: string, parentId = history.id) {
+function message(id: string, content: string, parentId: string = history.id) {
   return { type: "message", id, parentId, message: { role: "user", content, timestamp: 1 } };
 }
 
@@ -93,6 +98,10 @@ describe("AgentHost", () => {
     return entries;
   }
 
+  function requestUi(agentId: string, ...requests: Record<string, unknown>[]) {
+    return host.prompt(agentId, `ui ${JSON.stringify(requests)}`);
+  }
+
   beforeEach(async () => {
     cwd = await realpath(await mkdtemp(join(tmpdir(), "radian-agent-")));
     summary = {
@@ -148,6 +157,7 @@ describe("AgentHost", () => {
       thinkingLevel: "medium",
       status: "idle",
       messages: [{ role: "user", content: "History 1", timestamp: 1 }],
+      ui: emptyUi,
     });
 
     await host.prompt(snapshot.agentId, "New history");
@@ -236,21 +246,222 @@ describe("AgentHost", () => {
     expect(children).toHaveLength(1);
   });
 
-  it("cancels a blocking extension dialog with its original id and ignores notifications", async () => {
-    const { onEvents } = setup();
-    const { agentId } = await host.create(cwd);
-    await vi.advanceTimersByTimeAsync(16);
+  it("opens the four dialog methods in order and forwards their answers verbatim", async () => {
+    const { events, onEvents } = setup();
+    const { agentId } = await host.open(summary.file);
+    const dialogs: UiDialog[] = [{ ...select, options: [...select.options] }, confirm, input, editor];
+    const answers: UiAnswer[] = [{ value: "blue" }, { confirmed: false }, { value: "" }, { value: " New\nline " }];
     onEvents.mockClear();
 
-    await expect(host.prompt(agentId, "dialog")).resolves.toEqual({ disposition: "handled" });
-    await vi.advanceTimersByTimeAsync(16);
-    expect(onEvents).toHaveBeenCalledExactlyOnceWith({
-      agentId,
-      events: [
-        { type: "host_ui_cancelled", method: "confirm", title: "Continue?" },
-        { type: "test_ui_response", response: { type: "extension_ui_response", id: "dialog-id", cancelled: true } },
-      ],
+    await requestUi(agentId, ...dialogs);
+    const snapshot = await host.open(summary.file);
+    expect(snapshot.ui.dialogs).toEqual(dialogs);
+    expect(events()).toEqual(dialogs.map((dialog) => ({ type: "host_dialog_opened", dialog })));
+    onEvents.mockClear();
+
+    for (const [i, { id }] of dialogs.entries()) {
+      await expect(host.answerDialog(agentId, id, answers[i])).resolves.toBeNull();
+      expect((await host.open(summary.file)).ui.dialogs).toEqual(dialogs.slice(i + 1));
+    }
+
+    expect(snapshot.ui.dialogs).toEqual(dialogs);
+    expect(events()).toEqual(dialogs.flatMap(({ id }, i) => [
+      { type: "host_dialog_closed", id, reason: "answered" },
+      { type: "test_ui_response", response: { type: "extension_ui_response", id, ...answers[i] } },
+    ]));
+  });
+
+  it("rejects mismatched answers, unknown options, and repeat answers without sending them to pi", async () => {
+    const { events, onEvents } = setup();
+    const { agentId } = await host.open(summary.file);
+    await requestUi(agentId, select, confirm, input, editor);
+    await host.open(summary.file);
+    onEvents.mockClear();
+
+    await expect(host.answerDialog(agentId, confirm.id, { value: "yes" })).rejects.toThrow("boolean confirmation");
+    for (const { id } of [select, input, editor])
+      await expect(host.answerDialog(agentId, id, { confirmed: false })).rejects.toThrow("string value");
+    await expect(host.answerDialog(agentId, select.id, { value: "green" })).rejects.toThrow("value from its options");
+    expect((await host.open(summary.file)).ui.dialogs).toHaveLength(4);
+    expect(events()).toEqual([]);
+
+    await host.answerDialog(agentId, select.id, { cancelled: true });
+    await expect(host.answerDialog(agentId, select.id, { value: "red" }))
+      .rejects.toThrow("This dialog is no longer waiting for an answer");
+    await host.open(summary.file);
+    expect(events()).toEqual([
+      { type: "host_dialog_closed", id: select.id, reason: "answered" },
+      { type: "test_ui_response", response: { type: "extension_ui_response", id: select.id, cancelled: true } },
+    ]);
+  });
+
+  it("warns and cancels malformed dialogs without opening them", async () => {
+    const { events, onEvents } = setup();
+    const { agentId } = await host.open(summary.file);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    onEvents.mockClear();
+
+    try {
+      const badRequests = [
+        { id: select.id, method: select.method, title: select.title },
+        { ...confirm, title: null },
+        { ...input, placeholder: false },
+        { ...editor, prefill: [] },
+      ];
+      await requestUi(agentId, ...badRequests, { ...confirm, id: 1 }, { ...input, method: null });
+      expect((await host.open(summary.file)).ui).toEqual(emptyUi);
+      expect(warn).toHaveBeenCalledTimes(badRequests.length);
+      expect(events()).toEqual(badRequests.map(({ id }) => ({
+        type: "test_ui_response", response: { type: "extension_ui_response", id, cancelled: true },
+      })));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("expires a dialog at its deadline without replying to pi", async () => {
+    const { events, onEvents } = setup();
+    const { agentId } = await host.open(summary.file);
+    onEvents.mockClear();
+    const deadline = Date.now() + 100;
+    await requestUi(agentId, { ...confirm, timeout: 100 });
+    await vi.advanceTimersByTimeAsync(99);
+    expect((await host.open(summary.file)).ui.dialogs).toEqual([{ ...confirm, deadline }]);
+    expect(events()).toEqual([{ type: "host_dialog_opened", dialog: { ...confirm, deadline } }]);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(host.answerDialog(agentId, confirm.id, { confirmed: true }))
+      .rejects.toThrow("This dialog is no longer waiting for an answer");
+    expect((await host.open(summary.file)).ui.dialogs).toEqual([]);
+    expect(events().slice(1)).toEqual([{ type: "host_dialog_closed", id: confirm.id, reason: "expired" }]);
+  });
+
+  it.each([0, -1, null, "100"])("opens a dialog without a deadline when timeout is %j", async (timeout) => {
+    const { events } = setup();
+    const { agentId } = await host.open(summary.file);
+    await requestUi(agentId, { ...confirm, timeout });
+    await vi.advanceTimersByTimeAsync(1_000);
+    const { ui } = await host.open(summary.file);
+    expect(ui.dialogs).toStrictEqual([confirm]);
+    expect(events().filter((event) => event.type === "host_dialog_closed")).toEqual([]);
+  });
+
+  it("keeps idle and running dialogs through settle and cancels both before sending abort", async () => {
+    const { events, onEvents } = setup();
+    const { agentId } = await host.open(summary.file);
+    await requestUi(agentId, input);
+    await host.prompt(agentId, "hold");
+    await requestUi(agentId, { ...confirm, timeout: 100 });
+    await host.prompt(agentId, "settle");
+    const { status, ui } = await host.open(summary.file);
+    expect(status).toBe("idle");
+    expect(ui.dialogs.map(({ id }) => id)).toEqual([input.id, confirm.id]);
+    expect(events().filter((event) => event.type === "host_dialog_closed")).toEqual([]);
+    onEvents.mockClear();
+
+    await host.prompt(agentId, "hold");
+    await expect(host.abort(agentId)).resolves.toBeNull();
+    await vi.advanceTimersByTimeAsync(100);
+    expect((await host.open(summary.file)).ui.dialogs).toEqual([]);
+    expect(events().filter(({ type }) =>
+      type === "host_dialog_closed" || type === "test_ui_response" || type === "agent_settled",
+    )).toEqual([
+      { type: "host_dialog_closed", id: input.id, reason: "aborted" },
+      { type: "host_dialog_closed", id: confirm.id, reason: "aborted" },
+      { type: "test_ui_response", response: { type: "extension_ui_response", id: input.id, cancelled: true } },
+      { type: "test_ui_response", response: { type: "extension_ui_response", id: confirm.id, cancelled: true } },
+      { type: "agent_settled", aborted: true },
+    ]);
+  });
+
+  it("cancels dialogs that open while a Stop is still in flight instead of showing them", async () => {
+    const { events, onEvents } = setup({ flags: ["--dialog-on-abort"] });
+    const { agentId } = await host.open(summary.file);
+    await host.prompt(agentId, "hold");
+    onEvents.mockClear();
+    await expect(host.abort(agentId)).resolves.toBeNull();
+    await vi.advanceTimersByTimeAsync(100);
+    expect((await host.open(summary.file)).ui.dialogs).toEqual([]);
+    expect(events().filter(({ type }) => type.startsWith("host_dialog") || type === "test_ui_response")).toEqual([
+      { type: "test_ui_response", response: { type: "extension_ui_response", id: "late-dialog", cancelled: true } },
+    ]);
+    // Once Stop has finished, dialogs show again.
+    await requestUi(agentId, input);
+    expect((await host.open(summary.file)).ui.dialogs).toEqual([input]);
+  });
+
+  it("forwards UI notifications, stores statuses and widgets, and clears their keys", async () => {
+    const { events, onEvents } = setup();
+    const { agentId } = await host.open(summary.file);
+    onEvents.mockClear();
+    const widget = { lines: ["First", "Second"], placement: "belowEditor" };
+    const defaultWidget = { lines: ["Default"], placement: "aboveEditor" };
+
+    await requestUi(agentId,
+      { id: "default", method: "notify", message: "Default notification" },
+      { id: "warning", method: "notify", message: "Warning notification", notifyType: "warning" },
+      { id: "error", method: "notify", message: "Error notification", notifyType: "error" },
+      { id: "invalid", method: "notify", message: "Invalid level", notifyType: "debug" },
+      { id: "status-1", method: "setStatus", statusKey: "extension", statusText: "Working" },
+      { id: "status-2", method: "setStatus", statusKey: "another", statusText: "Ready" },
+      { id: "widget-1", method: "setWidget", widgetKey: "extension", widgetLines: widget.lines,
+        widgetPlacement: widget.placement },
+      { id: "widget-2", method: "setWidget", widgetKey: "another", widgetLines: defaultWidget.lines },
+      { id: "draft", method: "set_editor_text", text: " Draft\n" },
+      { id: "title", method: "setTitle", title: "Ignored" },
+      { id: "unknown", method: "future_method" },
+    );
+    expect((await host.open(summary.file)).ui).toEqual({
+      dialogs: [],
+      statuses: { extension: "Working", another: "Ready" },
+      widgets: { extension: widget, another: defaultWidget },
     });
+    expect(events()).toEqual([
+      { type: "host_ui_notify", message: "Default notification", level: "info" },
+      { type: "host_ui_notify", message: "Warning notification", level: "warning" },
+      { type: "host_ui_notify", message: "Error notification", level: "error" },
+      { type: "host_ui_notify", message: "Invalid level", level: "info" },
+      { type: "host_ui_status", key: "extension", text: "Working" },
+      { type: "host_ui_status", key: "another", text: "Ready" },
+      { type: "host_ui_widget", key: "extension", widget },
+      { type: "host_ui_widget", key: "another", widget: defaultWidget },
+      { type: "host_ui_editor_text", text: " Draft\n" },
+    ]);
+    onEvents.mockClear();
+
+    await requestUi(agentId,
+      { id: "status-del-1", method: "setStatus", statusKey: "extension" },
+      { id: "status-del-2", method: "setStatus", statusKey: "another", statusText: false },
+      { id: "widget-bad", method: "setWidget", widgetKey: "another", widgetLines: ["Invalid", 3] },
+      { id: "widget-del", method: "setWidget", widgetKey: "extension" },
+    );
+    expect((await host.open(summary.file)).ui).toEqual({
+      dialogs: [], statuses: {}, widgets: { another: defaultWidget },
+    });
+    expect(events()).toEqual([
+      { type: "host_ui_status", key: "extension" },
+      { type: "host_ui_status", key: "another" },
+      { type: "host_ui_widget", key: "extension" },
+    ]);
+  });
+
+  it.each(["close", "exit"])("clears dialog timers without close events on process %s", async (action) => {
+    const { events } = setup();
+    const { agentId } = await host.open(summary.file);
+    await requestUi(agentId, { ...input, timeout: 1_000 });
+    const [child] = children;
+    if (action === "close") {
+      await host.close(agentId);
+    } else {
+      const closed = once(child, "close");
+      child.kill("SIGKILL");
+      await closed;
+    }
+    await vi.advanceTimersByTimeAsync(16);
+    expect(events().filter((event) => event.type === "host_dialog_closed")).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+    await expect(host.answerDialog(agentId, input.id, { value: "Late" }))
+      .rejects.toThrow("This dialog is no longer waiting for an answer");
   });
 
   it("returns model choices and reports name, thinking level, and model changes", async () => {
@@ -297,6 +508,21 @@ describe("AgentHost", () => {
     await expect(host.models(agentId)).rejects.toThrow("Unknown pi agent");
     expect(children).toHaveLength(1);
     expect(watchers[0].close).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps an idle process alive until its last dialog closes", async () => {
+    setup();
+    const { agentId } = await host.open(summary.file);
+    await requestUi(agentId, confirm);
+    const [child] = children;
+    await vi.advanceTimersByTimeAsync(idleMs + 1);
+    expect(child.stdin.writableEnded).toBe(false);
+
+    await host.answerDialog(agentId, confirm.id, { confirmed: true });
+    const closed = once(child, "close");
+    await vi.advanceTimersByTimeAsync(idleMs);
+    await closed;
+    expect(child.exitCode).toBe(0);
   });
 
   it("keeps running agents alive, passes streaming behavior, and reclaims them after an abort", async () => {
@@ -422,6 +648,51 @@ describe("AgentHost", () => {
     expect(types.indexOf("agent_settled")).toBeLessThan(types.indexOf("host_reloaded"));
     expect(start).toHaveBeenCalledTimes(2);
     expect(onEvents.mock.calls.every(([batch]) => batch.agentId === agentId)).toBe(true);
+  });
+
+  it.each(["answered", "expired"])("resets UI on an external reload after the last dialog is %s", async (reason) => {
+    const { events, start, watchers } = setup();
+    const { agentId } = await host.open(summary.file);
+    const deadline = Date.now() + 1_000;
+    await requestUi(agentId, input, { ...confirm, timeout: 1_000 },
+      { id: "status", method: "setStatus", statusKey: "extension", statusText: "Waiting" },
+      { id: "widget", method: "setWidget", widgetKey: "extension", widgetLines: ["Waiting"] },
+    );
+    const outsideEntries = [message("first-external", "First"), message("second-external", "Second")];
+    for (const entry of outsideEntries) {
+      await appendFile(summary.file, jsonl(entry));
+      await checkChange(children[0], () => watchers[0].change(basename(summary.file)));
+    }
+    expect(events().filter((event) => event.type === "host_external_change")).toEqual([
+      { type: "host_external_change", reloadPending: true },
+    ]);
+    expect(start).toHaveBeenCalledTimes(1);
+
+    await host.answerDialog(agentId, input.id, { value: "Done" });
+    const { ui } = await host.open(summary.file);
+    expect(ui).toEqual({
+      dialogs: [{ ...confirm, deadline }],
+      statuses: { extension: "Waiting" },
+      widgets: { extension: { lines: ["Waiting"], placement: "aboveEditor" } },
+    });
+    expect(start).toHaveBeenCalledTimes(1);
+
+    if (reason === "answered") {
+      await host.answerDialog(agentId, confirm.id, { confirmed: false });
+    } else {
+      await vi.advanceTimersByTimeAsync(deadline - Date.now());
+    }
+    await vi.waitFor(() => expect(events()).toContainEqual({
+      type: "host_reloaded", snapshot: expect.objectContaining({
+        messages: [history.message, ...outsideEntries.map((entry) => entry.message)], ui: emptyUi,
+      }),
+    }));
+    expect(start).toHaveBeenCalledTimes(2);
+    const lastClose = events().findIndex((event) => event.type === "host_dialog_closed" &&
+      "id" in event && event.id === confirm.id && "reason" in event && event.reason === reason);
+    expect(lastClose).toBeGreaterThanOrEqual(0);
+    expect(lastClose).toBeLessThan(events().findIndex((event) => event.type === "host_reloaded"));
+    expect((await host.open(summary.file)).ui).toEqual(emptyUi);
   });
 
   it.each(["smaller", "larger", "replaced"])("rereads a %s rewritten session from byte zero", async (rewrite) => {

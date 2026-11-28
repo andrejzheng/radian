@@ -3,7 +3,7 @@ import type { PiEvent } from "../../shared/pi";
 import { fromSnapshot, reduce, type AgentView } from "./reduce";
 
 const base = (): AgentView =>
-  fromSnapshot({ agentId: "a", cwd: "/p", status: "idle", messages: [] });
+  fromSnapshot({ agentId: "a", cwd: "/p", status: "idle", messages: [], ui: { dialogs: [], statuses: {}, widgets: {} } });
 
 const assistant = {
   role: "assistant",
@@ -100,7 +100,7 @@ describe("reduce", () => {
     const fresh = [{ role: "user", content: "from the terminal", timestamp: 3 }] as const;
     const view = reduce(stale, {
       type: "host_reloaded",
-      snapshot: { status: "idle", messages: [...fresh], sessionFile: "/s.jsonl", sessionName: "Renamed" },
+      snapshot: { status: "idle", messages: [...fresh], sessionFile: "/s.jsonl", sessionName: "Renamed", ui: { dialogs: [], statuses: {}, widgets: {} } },
     });
     expect(view).toMatchObject({ status: "idle", messages: fresh, sessionName: "Renamed", tools: {}, streaming: undefined });
     expect(view.queue).toEqual({ steering: [], followUp: [] });
@@ -109,5 +109,41 @@ describe("reduce", () => {
 
   it("warns about an outside change while a run continues", () => {
     expect(reduce(base(), { type: "host_external_change", reloadPending: true }).notice?.text).toMatch(/outside Radian/);
+  });
+
+  it("tracks pending extension dialogs until main closes them", () => {
+    const confirm = { id: "d1", method: "confirm", title: "Run it?" } as const;
+    const select = { id: "d2", method: "select", title: "Pick", options: ["a", "b"], deadline: 5000 } as const;
+    let view = fold([
+      { type: "host_dialog_opened", dialog: confirm },
+      { type: "host_dialog_opened", dialog: select },
+    ] as never[]);
+    expect(view.ui.dialogs).toEqual([confirm, select]);
+    view = reduce(view, { type: "host_dialog_closed", id: "d1", reason: "answered" });
+    expect(view.ui.dialogs).toEqual([select]);
+    expect(view.notice).toBeUndefined();
+    view = reduce(view, { type: "host_dialog_closed", id: "d2", reason: "expired" });
+    expect(view.ui.dialogs).toEqual([]);
+    expect(view.notice).toMatchObject({ tone: "info", text: expect.stringMatching(/default/) });
+  });
+
+  it("keeps extension statuses and widgets by key and drops them when pi exits", () => {
+    let view = fold([
+      { type: "host_ui_status", key: "git", text: "main" },
+      { type: "host_ui_status", key: "todo", text: "2 open" },
+      { type: "host_ui_status", key: "todo" },
+      { type: "host_ui_widget", key: "w", widget: { lines: ["x"], placement: "belowEditor" } },
+      { type: "host_dialog_opened", dialog: { id: "d", method: "input", title: "Name" } },
+    ] as never[]);
+    expect(view.ui.statuses).toEqual({ git: "main" });
+    expect(view.ui.widgets).toEqual({ w: { lines: ["x"], placement: "belowEditor" } });
+    view = reduce(view, { type: "host_ui_widget", key: "w" });
+    expect(view.ui.widgets).toEqual({});
+    view = reduce(view, { type: "host_status", status: "exited", exitReason: "pi exited (code 1)" });
+    expect(view.ui).toEqual({ dialogs: [], statuses: {}, widgets: {} });
+  });
+
+  it("shows extension notifications with their level", () => {
+    expect(reduce(base(), { type: "host_ui_notify", message: "Blocked", level: "error" }).notice).toEqual({ text: "Blocked", tone: "error" });
   });
 });

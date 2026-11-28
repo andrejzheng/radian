@@ -1,6 +1,6 @@
 import { IconAlertTriangle, IconLayoutSidebar, IconLayoutSidebarRight, IconLoader2 } from "@tabler/icons-react";
 import { Composer } from "@/components/conversation/composer";
-import { Transcript } from "@/components/conversation/transcript";
+import { NoticeLine, Transcript } from "@/components/conversation/transcript";
 import { Button } from "@/components/ui/button";
 import { useActiveAgent, useAgents } from "@/stores/agents";
 import { useLayout } from "@/stores/layout";
@@ -62,8 +62,10 @@ function Body() {
   return (
     <>
       {empty ? (
-        <div className="flex flex-1 items-center justify-center text-[22px] font-medium tracking-tight">
-          What should pi work on?
+        <div className="flex flex-1 flex-col items-center justify-center gap-4 px-8">
+          <p className="text-[22px] font-medium tracking-tight">What should pi work on?</p>
+          {/* Extension commands can report back without adding a message. */}
+          {view.notice && <NoticeLine notice={view.notice} />}
         </div>
       ) : (
         <Transcript view={view} />

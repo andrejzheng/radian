@@ -12,6 +12,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useAgents } from "@/stores/agents";
+import type { UiWidget } from "../../../shared/contracts";
+import { DialogCard } from "./dialog";
 
 const pickerClass =
   "flex h-7 items-center gap-1 rounded-md px-2 text-[12.5px] text-muted-foreground hover:bg-muted hover:text-foreground data-popup-open:bg-muted";
@@ -81,6 +83,21 @@ function ThinkingPicker({ view }: { view: AgentView }) {
   );
 }
 
+/** `ctx.ui.setWidget` text blocks, in the order extensions set them. */
+function Widgets({ widgets, placement }: { widgets: Record<string, UiWidget>; placement: UiWidget["placement"] }) {
+  const shown = Object.entries(widgets).filter(([, w]) => w.placement === placement && w.lines.length > 0);
+  if (!shown.length) return null;
+  return (
+    <div className={`flex flex-col gap-1.5 px-1 ${placement === "aboveEditor" ? "pb-2" : "pt-2"}`}>
+      {shown.map(([key, w]) => (
+        <pre key={key} className="overflow-x-auto font-mono text-[12px] leading-relaxed whitespace-pre text-muted-foreground">
+          {w.lines.join("\n")}
+        </pre>
+      ))}
+    </div>
+  );
+}
+
 export function Composer({ view }: { view?: AgentView }) {
   const { prompt, abort, setDraft } = useAgents();
   const text = useAgents((s) => (view ? (s.drafts[view.agentId] ?? "") : ""));
@@ -90,6 +107,7 @@ export function Composer({ view }: { view?: AgentView }) {
   const running = view?.status === "running";
   const usable = !!view && view.status !== "exited" && view.status !== "starting";
   const queued = (view?.queue.steering.length ?? 0) + (view?.queue.followUp.length ?? 0);
+  const statuses = Object.values(view?.ui.statuses ?? {}).filter(Boolean);
 
   async function send() {
     const message = text.trim();
@@ -117,6 +135,12 @@ export function Composer({ view }: { view?: AgentView }) {
           {queued > 0 && <span>{queued} queued</span>}
         </div>
       )}
+      {view && view.ui.dialogs.length > 0 && (
+        <div className="pb-2">
+          <DialogCard agentId={view.agentId} dialogs={view.ui.dialogs} />
+        </div>
+      )}
+      {view && <Widgets widgets={view.ui.widgets} placement="aboveEditor" />}
       <div className="rounded-2xl border border-border bg-panel shadow-sm focus-within:border-input">
         <textarea
           value={text}
@@ -135,8 +159,9 @@ export function Composer({ view }: { view?: AgentView }) {
             </>
           )}
           <span className="flex-1" />
-          {/* Stop stays available while a steering message is being written. */}
-          {running && view && (
+          {/* Stop stays available while a steering message is being written, and while a send waits
+              on pi (an extension command answers only when it finishes). */}
+          {(running || sending) && view && (
             <Button
               size="icon-sm"
               variant={text.trim() ? "secondary" : "default"}
@@ -147,7 +172,7 @@ export function Composer({ view }: { view?: AgentView }) {
               <IconPlayerStopFilled />
             </Button>
           )}
-          {(!running || text.trim()) && (
+          {((!running && !sending) || text.trim()) && (
             <Button
               size="icon-sm"
               aria-label={running ? "Steer" : "Send"}
@@ -160,6 +185,12 @@ export function Composer({ view }: { view?: AgentView }) {
           )}
         </div>
       </div>
+      {view && <Widgets widgets={view.ui.widgets} placement="belowEditor" />}
+      {statuses.length > 0 && (
+        <p className="truncate px-1 pt-2 text-[12px] text-muted-foreground" title={statuses.join("\n")}>
+          {statuses.join(" · ")}
+        </p>
+      )}
     </div>
   );
 }

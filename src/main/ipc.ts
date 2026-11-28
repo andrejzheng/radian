@@ -66,5 +66,9 @@ export function registerIpcHandlers(
     const { agentId, level } = agentInput.setThinkingLevel(input);
     return agents.setThinkingLevel(agentId, level);
   });
+  handle(IPC.agentsAnswerDialog, (input) => {
+    const { agentId, dialogId, answer } = agentInput.answerDialog(input);
+    return agents.answerDialog(agentId, dialogId, answer);
+  });
   handle(IPC.agentsClose, (input) => agents.close(agentInput.agent(input).agentId));
 }

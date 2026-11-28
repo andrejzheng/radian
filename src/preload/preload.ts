@@ -22,6 +22,7 @@ const api: RadianApi = {
     models: (input) => ipcRenderer.invoke(IPC.agentsModels, input),
     setModel: (input) => ipcRenderer.invoke(IPC.agentsSetModel, input),
     setThinkingLevel: (input) => ipcRenderer.invoke(IPC.agentsSetThinkingLevel, input),
+    answerDialog: (input) => ipcRenderer.invoke(IPC.agentsAnswerDialog, input),
     close: (input) => ipcRenderer.invoke(IPC.agentsClose, input),
     onEvents(callback) {
       const listener = (_event: IpcRendererEvent, batch: AgentEventBatch) => callback(batch);

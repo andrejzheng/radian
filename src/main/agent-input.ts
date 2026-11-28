@@ -1,3 +1,5 @@
+import type { RadianApi, UiAnswer } from "../shared/contracts";
+
 function readObject(input: unknown, fields: string[]): Record<string, unknown> {
   if (!input || typeof input !== "object" || Array.isArray(input))
     throw new Error("Agent command input must be an object");
@@ -18,12 +20,31 @@ function readStrings<Key extends string>(input: unknown, ...keys: Key[]): Record
   return Object.fromEntries(keys.map((key) => [key, readString(record, key)])) as Record<Key, string>;
 }
 
+function readUiAnswer(input: unknown): UiAnswer {
+  const record = readObject(input, ["value", "confirmed", "cancelled"]);
+  const keys = Reflect.ownKeys(record);
+  if (keys.length === 1) {
+    if (keys[0] === "value" && typeof record.value === "string") return { value: record.value };
+    if (keys[0] === "confirmed" && typeof record.confirmed === "boolean") return { confirmed: record.confirmed };
+    if (keys[0] === "cancelled" && record.cancelled === true) return { cancelled: true };
+  }
+  throw new Error('"answer" must contain exactly one of a string "value", a boolean "confirmed", or "cancelled: true"');
+}
+
 export const agentInput = {
   open: (input: unknown) => readStrings(input, "file"),
   create: (input: unknown) => readStrings(input, "cwd"),
   agent: (input: unknown) => readStrings(input, "agentId"),
   setModel: (input: unknown) => readStrings(input, "agentId", "provider", "modelId"),
   setThinkingLevel: (input: unknown) => readStrings(input, "agentId", "level"),
+  answerDialog(input: unknown): Parameters<RadianApi["agents"]["answerDialog"]>[0] {
+    const record = readObject(input, ["agentId", "dialogId", "answer"]);
+    return {
+      agentId: readString(record, "agentId"),
+      dialogId: readString(record, "dialogId"),
+      answer: readUiAnswer(record.answer),
+    };
+  },
   prompt(input: unknown): Parameters<RadianApi["agents"]["prompt"]>[0] {
     const record = readObject(input, ["agentId", "message", "streamingBehavior"]);
     const { streamingBehavior } = record;
@@ -39,5 +60,4 @@ export const agentInput = {
     if (input !== undefined) throw new Error("The directory picker does not take any input");
   },
 };
-import type { RadianApi } from "../shared/contracts";
 

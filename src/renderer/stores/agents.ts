@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { AgentEventBatch, AgentSnapshot, ModelChoices, Result } from "../../shared/contracts";
+import type { AgentEventBatch, AgentSnapshot, ModelChoices, Result, UiAnswer } from "../../shared/contracts";
 import { fromSnapshot, reduce, type AgentView } from "../agents/reduce";
 
 interface AgentsState {
@@ -20,6 +20,7 @@ interface AgentsState {
   setDraft(agentId: string, text: string): void;
   prompt(agentId: string, message: string): Promise<boolean>;
   abort(agentId: string): Promise<void>;
+  answerDialog(agentId: string, dialogId: string, answer: UiAnswer): Promise<void>;
   loadChoices(agentId: string): Promise<void>;
   setModel(agentId: string, provider: string, modelId: string): Promise<void>;
   setThinkingLevel(agentId: string, level: string): Promise<void>;
@@ -30,15 +31,36 @@ function unwrap<T>(result: Result<T>): T {
   return result.data;
 }
 
+type AgentEvent = AgentEventBatch["events"][number];
+
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 export const useAgents = create<AgentsState>((set, get) => {
   /** Every open, create or switch takes a ticket; only the latest one may change the selection. */
   let selection = 0;
+  /**
+   * Extension notifications and draft text sent while pi starts (from `session_start` hooks) arrive
+   * before the snapshot that creates the view. The snapshot does not carry them, so keep them until then.
+   * Other early events are already part of the snapshot and must not be applied twice.
+   */
+  const early = new Map<string, AgentEvent[]>();
+
+  function apply(s: AgentsState, agentId: string, view: AgentView, events: AgentEvent[]): Partial<AgentsState> {
+    // The draft lives in the store, not the view, so `setEditorText` is applied here.
+    const editorText = events.findLast((e) => e.type === "host_ui_editor_text") as
+      | Extract<AgentEvent, { type: "host_ui_editor_text" }>
+      | undefined;
+    return {
+      agents: { ...s.agents, [agentId]: events.reduce((v, e) => reduce(v, e), view) },
+      ...(editorText ? { drafts: { ...s.drafts, [agentId]: editorText.text } } : {}),
+    };
+  }
 
   function install(ticket: number, snapshot: AgentSnapshot) {
+    const events = early.get(snapshot.agentId) ?? [];
+    early.delete(snapshot.agentId);
     set((s) => ({
-      agents: { ...s.agents, [snapshot.agentId]: fromSnapshot(snapshot) },
+      ...apply(s, snapshot.agentId, fromSnapshot(snapshot), events),
       ...(ticket === selection ? { active: snapshot.agentId, opening: undefined } : {}),
     }));
   }
@@ -87,11 +109,13 @@ export const useAgents = create<AgentsState>((set, get) => {
     },
 
     receive(batch) {
-      set((s) => {
-        const view = s.agents[batch.agentId];
-        if (!view) return s;
-        return { agents: { ...s.agents, [batch.agentId]: batch.events.reduce((v, e) => reduce(v, e), view) } };
-      });
+      const view = get().agents[batch.agentId];
+      if (!view) {
+        const kept = batch.events.filter((e) => e.type === "host_ui_notify" || e.type === "host_ui_editor_text");
+        if (kept.length) early.set(batch.agentId, [...(early.get(batch.agentId) ?? []), ...kept]);
+        return;
+      }
+      set((s) => apply(s, batch.agentId, s.agents[batch.agentId] ?? view, batch.events));
     },
 
     setDraft(agentId, text) {
@@ -114,6 +138,11 @@ export const useAgents = create<AgentsState>((set, get) => {
 
     async abort(agentId) {
       await command(agentId, () => window.radian.agents.abort({ agentId }));
+    },
+
+    async answerDialog(agentId, dialogId, answer) {
+      // A dialog that expired or whose run ended meanwhile is already gone; main reports why.
+      await command(agentId, () => window.radian.agents.answerDialog({ agentId, dialogId, answer }));
     },
 
     async loadChoices(agentId) {

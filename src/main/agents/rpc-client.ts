@@ -12,10 +12,10 @@ interface RpcExit {
   error?: Error;
 }
 
-interface ExtensionUiRequest {
+export interface ExtensionUiRequest extends Record<string, unknown> {
+  type: "extension_ui_request";
   id: string;
   method: string;
-  title?: string;
 }
 
 interface RpcClientOptions {
@@ -29,7 +29,7 @@ interface RpcClientOptions {
 interface PendingRequest {
   resolve(data: unknown): void;
   reject(error: Error): void;
-  timer: NodeJS.Timeout;
+  timer?: NodeJS.Timeout;
   written?: true;
   response?: { data: unknown };
 }
@@ -108,11 +108,12 @@ export class RpcClient {
   request<T = void>(
     type: string,
     params: Record<string, unknown> = {},
-    { timeoutMs = type === "abort" ? 120_000 : 30_000 }: { timeoutMs?: number } = {},
+    /** `false` waits as long as the process lives. */
+    { timeoutMs = type === "abort" ? 120_000 : 30_000 }: { timeoutMs?: number | false } = {},
   ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const id = randomUUID();
-      const timer = setTimeout(() => {
+      const timer = timeoutMs === false ? undefined : setTimeout(() => {
         this.rejectRequest(id, new Error(`pi ${type} timed out after ${timeoutMs} ms`));
       }, timeoutMs);
       this.pending.set(id, { resolve: (data) => resolve(data as T), reject, timer });
@@ -205,9 +206,9 @@ export class RpcClient {
     }
 
     if (record.type === "extension_ui_request") {
-      const { id, method, title } = record;
-      if (typeof id === "string" && typeof method === "string")
-        this.options.onExtensionUi({ id, method, title: typeof title === "string" ? title : undefined });
+      const { type, id, method } = record;
+      if (typeof id === "string" && id && typeof method === "string" && method)
+        this.options.onExtensionUi({ ...record, type, id, method });
       return;
     }
     this.options.onEvent(record as PiEvent);

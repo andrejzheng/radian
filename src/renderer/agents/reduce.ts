@@ -1,4 +1,4 @@
-import type { AgentSnapshot, AgentStatus, HostEvent } from "../../shared/contracts";
+import type { AgentSnapshot, AgentStatus, ExtensionUi, HostEvent } from "../../shared/contracts";
 import type {
   AgentMessage,
   AssistantMessage,
@@ -20,10 +20,10 @@ export interface ToolRun {
   durationMs?: number;
 }
 
-/** `info` reports normal behavior (a reload, compaction); `warning` needs the user's attention. */
+/** `info` reports normal behavior (a reload, compaction); `warning` needs attention; `error` reports a failure. */
 export interface Notice {
   text: string;
-  tone: "info" | "warning";
+  tone: "info" | "warning" | "error";
 }
 
 export interface AgentView {
@@ -44,7 +44,11 @@ export interface AgentView {
   /** Latest transient notice (retry, compaction, reload, cancelled dialog…). */
   notice?: Notice;
   exitReason?: string;
+  /** Extension dialogs, statuses and widgets. */
+  ui: ExtensionUi;
 }
+
+const emptyUi = (): ExtensionUi => ({ dialogs: [], statuses: {}, widgets: {} });
 
 export function fromSnapshot(snapshot: AgentSnapshot): AgentView {
   return {
@@ -59,6 +63,7 @@ export function fromSnapshot(snapshot: AgentSnapshot): AgentView {
     tools: {},
     queue: { steering: [], followUp: [] },
     exitReason: snapshot.exitReason,
+    ui: snapshot.ui,
   };
 }
 
@@ -128,9 +133,13 @@ function describe(event: PiEvent | HostEvent): Notice | undefined {
       return info("This session also changed outside Radian, for example in the pi terminal app. Radian will reload it when pi finishes here.");
     case "host_reloaded":
       return info("Reloaded with changes made outside Radian.");
-    case "host_ui_cancelled": {
-      const e = event as Extract<HostEvent, { type: "host_ui_cancelled" }>;
-      return warning(`An extension asked for a ${e.method} dialog${e.title ? ` (“${e.title}”)` : ""}; Radian cannot show it yet, so it was cancelled.`);
+    case "host_dialog_closed": {
+      const e = event as Extract<HostEvent, { type: "host_dialog_closed" }>;
+      return e.reason === "expired" ? info("An extension stopped waiting for an answer, so pi used its default.") : undefined;
+    }
+    case "host_ui_notify": {
+      const e = event as Extract<HostEvent, { type: "host_ui_notify" }>;
+      return { text: e.message, tone: e.level };
     }
   }
 }
@@ -140,11 +149,36 @@ export function reduce(view: AgentView, event: PiEvent | HostEvent, now = Date.n
   const notice = describe(event);
   if (notice !== undefined || event.type === "compaction_end" || event.type === "auto_retry_end")
     view = { ...view, notice };
+  const ui = view.ui;
 
   switch (event.type) {
     case "host_status": {
       const e = event as Extract<HostEvent, { type: "host_status" }>;
-      return { ...view, status: e.status, exitReason: e.exitReason ?? view.exitReason };
+      // A dead process answers nothing; its statuses and widgets are stale too.
+      return {
+        ...view,
+        status: e.status,
+        exitReason: e.exitReason ?? view.exitReason,
+        ui: e.status === "exited" ? emptyUi() : ui,
+      };
+    }
+    case "host_dialog_opened": {
+      const { dialog } = event as Extract<HostEvent, { type: "host_dialog_opened" }>;
+      return { ...view, ui: { ...ui, dialogs: [...ui.dialogs.filter((d) => d.id !== dialog.id), dialog] } };
+    }
+    case "host_dialog_closed": {
+      const { id } = event as Extract<HostEvent, { type: "host_dialog_closed" }>;
+      return { ...view, ui: { ...ui, dialogs: ui.dialogs.filter((d) => d.id !== id) } };
+    }
+    case "host_ui_status": {
+      const { key, text } = event as Extract<HostEvent, { type: "host_ui_status" }>;
+      const { [key]: _, ...statuses } = ui.statuses;
+      return { ...view, ui: { ...ui, statuses: text === undefined ? statuses : { ...statuses, [key]: text } } };
+    }
+    case "host_ui_widget": {
+      const { key, widget } = event as Extract<HostEvent, { type: "host_ui_widget" }>;
+      const { [key]: _, ...widgets } = ui.widgets;
+      return { ...view, ui: { ...ui, widgets: widget === undefined ? widgets : { ...widgets, [key]: widget } } };
     }
     case "host_reloaded": {
       // pi restarted on the same file: its history is now the source of truth, live state starts over.

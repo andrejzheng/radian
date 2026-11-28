@@ -10,7 +10,7 @@ const call = (id: string, name: string, args: Record<string, unknown> = {}) => (
 const result = (id: string, isError = false): AgentMessage =>
   ({ role: "toolResult", toolCallId: id, toolName: "bash", content: [{ type: "text", text: "out" }], isError, timestamp: 1 }) as AgentMessage;
 const view = (messages: AgentMessage[], status: "idle" | "running" = "idle") =>
-  fromSnapshot({ agentId: "a", cwd: "/", status, messages });
+  fromSnapshot({ agentId: "a", cwd: "/", status, messages, ui: { dialogs: [], statuses: {}, widgets: {} } });
 
 describe("buildRows", () => {
   it("folds consecutive tool calls across assistant messages into one activity row", () => {

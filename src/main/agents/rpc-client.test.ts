@@ -79,6 +79,20 @@ describe("RpcClient", () => {
     await expect(client.request("ping", { value: "still running" })).resolves.toBe("still running");
   });
 
+  it("lets a request without a timeout wait until pi exits", async () => {
+    vi.useFakeTimers();
+    const { client } = launch();
+    await client.request("ping");
+    const waiting = client.request("silent", {}, { timeoutMs: false });
+    const settled = vi.fn();
+    waiting.then(settled, settled);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(settled).not.toHaveBeenCalled();
+    vi.useRealTimers();
+    await client.request("crash").catch(() => undefined);
+    await expect(waiting).rejects.toThrow("pi exited (code 7)");
+  });
+
   it("rejects all pending requests on exit and reports the last 4 KiB of stderr", async () => {
     const { client, onExit } = launch();
     const first = client.request("silent");

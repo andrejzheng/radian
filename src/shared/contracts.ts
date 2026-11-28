@@ -62,7 +62,48 @@ export interface AgentSnapshot {
   messages: AgentMessage[];
   /** Why the process exited, including the tail of stderr when it crashed. */
   exitReason?: string;
+  /** Extension UI state pi has pushed so far; empty for a freshly started process. */
+  ui: ExtensionUi;
 }
+
+/** A blocking extension dialog (`ctx.ui.select/confirm/input/editor`) pi is waiting on. */
+export type UiDialog = {
+  id: string;
+  title: string;
+  /** Epoch ms when pi gives up and resolves with its default; absent when pi waits indefinitely (no or zero timeout). */
+  deadline?: number;
+} & (
+  | { method: "select"; options: string[] }
+  | { method: "confirm"; message?: string }
+  | { method: "input"; placeholder?: string }
+  | { method: "editor"; prefill?: string }
+);
+
+/** The reply for one dialog. `value` answers select/input/editor, `confirmed` answers confirm. */
+export type UiAnswer = { value: string } | { confirmed: boolean } | { cancelled: true };
+
+export interface UiWidget {
+  lines: string[];
+  placement: "aboveEditor" | "belowEditor";
+}
+
+export interface ExtensionUi {
+  /** Pending dialogs, oldest first. */
+  dialogs: UiDialog[];
+  /** `ctx.ui.setStatus` entries by extension key. */
+  statuses: Record<string, string>;
+  /** `ctx.ui.setWidget` text blocks by extension key. */
+  widgets: Record<string, UiWidget>;
+}
+
+/** Why a pending dialog stopped waiting. */
+export type UiDialogClosedReason =
+  /** Answered or dismissed from Radian. */
+  | "answered"
+  /** Its `timeout` passed; pi resolved it with its default value. */
+  | "expired"
+  /** The user stopped the run; Radian cancelled every pending dialog along with it. */
+  | "aborted";
 
 export interface ModelChoices {
   models: PiModel[];
@@ -77,8 +118,17 @@ export type HostEvent =
   | { type: "host_status"; status: AgentStatus; exitReason?: string }
   /** get_state changed: session file, name, model or thinking level. */
   | { type: "host_state"; sessionFile?: string; sessionName?: string; model?: PiModel; thinkingLevel?: string }
-  /** An extension asked for a dialog Radian cannot show yet; it was answered as cancelled. */
-  | { type: "host_ui_cancelled"; method: string; title?: string }
+  /** An extension is waiting for the user to answer a dialog. */
+  | { type: "host_dialog_opened"; dialog: UiDialog }
+  | { type: "host_dialog_closed"; id: string; reason: UiDialogClosedReason }
+  /** `ctx.ui.notify`. */
+  | { type: "host_ui_notify"; message: string; level: "info" | "warning" | "error" }
+  /** `ctx.ui.setStatus`; no text clears the key. */
+  | { type: "host_ui_status"; key: string; text?: string }
+  /** `ctx.ui.setWidget`; no widget clears the key. */
+  | { type: "host_ui_widget"; key: string; widget?: UiWidget }
+  /** `ctx.ui.setEditorText`: replace the composer draft. */
+  | { type: "host_ui_editor_text"; text: string }
   /**
    * Another writer (usually the pi terminal app) appended entries this agent's pi does not know.
    * `reloadPending` is true while a run is still going; Radian reloads once it settles.
@@ -109,6 +159,7 @@ export const IPC = {
   agentsModels: "agents:models",
   agentsSetModel: "agents:set-model",
   agentsSetThinkingLevel: "agents:set-thinking-level",
+  agentsAnswerDialog: "agents:answer-dialog",
   agentsClose: "agents:close",
   /** Main → renderer push carrying an AgentEventBatch. */
   agentsEvents: "agents:events",
@@ -140,6 +191,8 @@ export interface RadianApi {
     models(input: { agentId: string }): Promise<Result<ModelChoices>>;
     setModel(input: { agentId: string; provider: string; modelId: string }): Promise<Result<null>>;
     setThinkingLevel(input: { agentId: string; level: string }): Promise<Result<null>>;
+    /** Fails when the dialog is no longer pending (expired, aborted, or already answered). */
+    answerDialog(input: { agentId: string; dialogId: string; answer: UiAnswer }): Promise<Result<null>>;
     close(input: { agentId: string }): Promise<Result<null>>;
     /** Returns an unsubscribe function. */
     onEvents(callback: (batch: AgentEventBatch) => void): () => void;
