@@ -1,0 +1,5 @@
+allowBuilds:
+  electron: true
+# @electron-forge depends on @electron/node-gyp from a git URL.
+blockExoticSubdeps: false
+nodeLinker: hoisted

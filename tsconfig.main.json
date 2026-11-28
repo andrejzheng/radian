@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["node"],
+    "lib": ["ES2023"],
+    "paths": {}
+  },
+  "include": ["src/main", "src/shared", "*.config.ts", "*.config.mts"],
+  "exclude": ["**/*.test.ts"]
+}
