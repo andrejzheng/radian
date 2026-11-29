@@ -3,6 +3,7 @@
   "productName": "Radian",
   "version": "0.1.0",
   "description": "Desktop app for the pi coding agent.",
+  "license": "MIT",
   "private": true,
   "main": ".vite/build/main.js",
   "scripts": {
