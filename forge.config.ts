@@ -7,7 +7,10 @@ import { VitePlugin } from "@electron-forge/plugin-vite";
 import type { ForgeConfig } from "@electron-forge/shared-types";
 
 const config: ForgeConfig = {
-  packagerConfig: { asar: true },
+  packagerConfig: {
+    asar: true,
+    extraResource: [join(__dirname, "src/main/agents/bridge/radian-bridge.js")],
+  },
   rebuildConfig: {},
   hooks: {
     postPackage: async (_config, result) => {

@@ -51,6 +51,8 @@ export interface AgentView {
    * compaction; automatic compaction mid-run still accepts steering and follow-ups.
    */
   compacting?: "manual" | "auto";
+  /** Bumped whenever the active branch may have moved, so an older session tree is not used. */
+  branchRevision: number;
 }
 
 const emptyUi = (): ExtensionUi => ({ dialogs: [], statuses: {}, widgets: {} });
@@ -69,6 +71,7 @@ export function fromSnapshot(snapshot: AgentSnapshot): AgentView {
     queue: { steering: [], followUp: [] },
     exitReason: snapshot.exitReason,
     ui: snapshot.ui,
+    branchRevision: 0,
   };
 }
 
@@ -166,6 +169,8 @@ export function reduce(view: AgentView, event: PiEvent | HostEvent, now = Date.n
   if (notice !== undefined || event.type === "compaction_end" || event.type === "auto_retry_end")
     view = { ...view, notice };
   const ui = view.ui;
+  if (event.type === "agent_start" || event.type === "host_navigated" || event.type === "host_reloaded")
+    view = { ...view, branchRevision: view.branchRevision + 1 };
 
   switch (event.type) {
     case "host_status": {
@@ -208,6 +213,11 @@ export function reduce(view: AgentView, event: PiEvent | HostEvent, now = Date.n
         tools: {},
         queue: { steering: [], followUp: [] },
       };
+    }
+    case "host_navigated": {
+      // The active branch moved: pi's messages for it replace the conversation, live state starts over.
+      const { messages } = event as Extract<HostEvent, { type: "host_navigated" }>;
+      return { ...view, messages, streaming: undefined, tools: {}, queue: { steering: [], followUp: [] } };
     }
     case "host_state": {
       const { type: _, ...state } = event as Extract<HostEvent, { type: "host_state" }>;

@@ -3,6 +3,15 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { join } from "node:path";
 
 const args = process.argv.slice(2);
+const bridgeIndex = args.indexOf("-e");
+const bridgePath = bridgeIndex === -1 ? undefined : args[bridgeIndex + 1];
+const commands = new Map();
+if (bridgePath && !args.includes("--no-bridge")) {
+  // Load as ESM without a module-format warning contaminating crash diagnostics in the fixture.
+  const source = readFileSync(bridgePath).toString("base64");
+  const { default: registerBridge } = await import(`data:text/javascript;base64,${source}`);
+  registerBridge({ registerCommand: (name, options) => commands.set(name, options) });
+}
 const sessionIndex = args.indexOf("--session");
 const sessionFile = sessionIndex === -1
   ? args.includes("--missing-session-directory")
@@ -15,9 +24,11 @@ const entries = persisted
       try { return JSON.parse(line); } catch { return undefined; }
     }).filter((entry) => entry && entry.type !== "session")
   : [];
+let leafId = entries.at(-1)?.id ?? null;
 let sessionName = entries.findLast((entry) => entry.type === "session_info")?.name;
 let thinkingLevel = "medium";
 let isStreaming = args.includes("--streaming");
+let isCompacting = args.includes("--compacting");
 let rejectedCursor = false;
 let model = {
   provider: "fake", id: "one", name: "Model One", reasoning: true, contextWindow: 4096, input: ["text", "image"],
@@ -36,8 +47,9 @@ function write(...records) {
 }
 
 function addEntry(type, fields) {
-  const entry = { type, id: randomUUID(), parentId: entries.at(-1)?.id ?? null, ...fields };
+  const entry = { type, id: randomUUID(), parentId: leafId, timestamp: new Date().toISOString(), ...fields };
   entries.push(entry);
+  leafId = entry.id;
   if (persisted) {
     appendFileSync(sessionFile, encode(entry));
   } else if (type === "message") {
@@ -52,6 +64,13 @@ function addEntry(type, fields) {
 
 function addMessage(content) {
   addEntry("message", { message: { role: "user", content, timestamp: 2 } });
+}
+
+function branchEntries(id) {
+  const branch = [];
+  for (let entry; (entry = entries.find((candidate) => candidate.id === id)); id = entry.parentId)
+    branch.push(entry);
+  return branch.reverse();
 }
 
 function response(command, data) {
@@ -88,7 +107,15 @@ function handle(command) {
         write({ type: "test_get_state_received" });
         break;
       }
-      write(response(command, { sessionId: "fake-session", sessionFile, sessionName, model, thinkingLevel, isStreaming }));
+      write(response(command, { sessionId: "fake-session", sessionFile, sessionName, model, thinkingLevel, isStreaming, isCompacting }));
+      break;
+    case "get_commands":
+      write(response(command, {
+        commands: args.includes("--bridge-template")
+          ? [{ name: "radian-navigate", source: "prompt", sourceInfo: { path: bridgePath } }]
+          : [...commands].map(([name, { description }]) =>
+            ({ name, description, source: "extension", sourceInfo: { path: bridgePath } })),
+      }));
       break;
     case "get_entries": {
       const index = entries.findIndex(({ id }) => id === command.since);
@@ -97,7 +124,7 @@ function handle(command) {
         write({ type: "response", id: command.id, command: command.type, success: false,
           error: `Entry not found: ${command.since}` });
       } else {
-        write(response(command, { entries: entries.slice(index + 1), leafId: entries.at(-1)?.id ?? null }));
+        write(response(command, { entries: entries.slice(index + 1), leafId }));
       }
       break;
     }
@@ -106,7 +133,11 @@ function handle(command) {
       if (args.includes("--event-before-messages"))
         write({ type: "message_end", message: { role: "user", content: "Raced", timestamp: 2 } });
       write(response(command, {
-        messages: entries.filter(({ type }) => type === "message").map(({ message }) => message),
+        messages: branchEntries(leafId).flatMap((entry) => {
+          if (entry.type === "message") return [entry.message];
+          if (entry.type === "branch_summary") return [{ role: "branchSummary", summary: entry.summary }];
+          return [];
+        }),
       }));
       break;
     case "get_available_models":
@@ -134,11 +165,15 @@ function handle(command) {
       break;
     case "compact": {
       const result = { summary: command.customInstructions ?? "summary", firstKeptEntryId: "x", tokensBefore: 3000, estimatedTokensAfter: 400 };
+      isCompacting = true;
       write({ type: "compaction_start", reason: "manual" });
-      const finish = () => write(
-        { type: "compaction_end", reason: "manual", result, aborted: false, willRetry: false },
-        response(command, result),
-      );
+      const finish = () => {
+        isCompacting = false;
+        write(
+          { type: "compaction_end", reason: "manual", result, aborted: false, willRetry: false },
+          response(command, result),
+        );
+      };
       if (args.includes("--slow-compact")) setTimeout(finish, 300);
       else finish();
       break;
@@ -205,7 +240,13 @@ function handle(command) {
 }
 
 function prompt(command) {
-  if (command.images) write({ type: "test_prompt", message: command.message, images: command.images });
+  if (command.images || command.message.startsWith("/radian-navigate"))
+    write({ type: "test_prompt", message: command.message, images: command.images });
+  const bridge = commands.get("radian-navigate");
+  if (bridge && command.message.startsWith("/radian-navigate ")) {
+    void navigate(command, bridge);
+    return;
+  }
   if (command.message.startsWith("ui ")) {
     const requests = JSON.parse(command.message.slice(3));
     write(
@@ -244,4 +285,30 @@ function prompt(command) {
       response(command, { disposition: "started" }),
     );
   }
+}
+
+async function navigate(command, bridge) {
+  if (args.includes("--hang-navigation")) return;
+  await bridge.handler(command.message.slice("/radian-navigate ".length), {
+    async navigateTree(targetId, { summarize, customInstructions }) {
+      if (args.includes("--fail-navigation")) throw new Error("Fake navigation failed");
+      if (args.includes("--cancel-navigation")) return { cancelled: true };
+      if (targetId === leafId) return { cancelled: false };
+      const target = entries.find(({ id }) => id === targetId);
+      if (!target) throw new Error(`Entry ${targetId} not found`);
+      const targetPath = branchEntries(targetId);
+      const fromId = leafId;
+      const hasAbandonedEntries = fromId !== null && !targetPath.some(({ id }) => id === fromId);
+      leafId = target.type === "custom_message" || target.message?.role === "user" ? target.parentId : target.id;
+      if (summarize && hasAbandonedEntries)
+        addEntry("branch_summary", { fromId, summary: customInstructions ?? "Branch summary" });
+      return { cancelled: false };
+    },
+    ui: {
+      setStatus(statusKey, statusText) {
+        write({ type: "extension_ui_request", id: randomUUID(), method: "setStatus", statusKey, statusText });
+      },
+    },
+  });
+  write(response(command, { disposition: "handled" }));
 }

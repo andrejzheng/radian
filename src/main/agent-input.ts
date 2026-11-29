@@ -69,6 +69,20 @@ export const agentInput = {
       throw new Error('"instructions" must be a string');
     return { agentId: readString(record, "agentId"), ...(instructions?.trim() ? { instructions } : {}) };
   },
+  navigate(input: unknown): Parameters<RadianApi["agents"]["navigate"]>[0] {
+    const record = readObject(input, ["agentId", "targetId", "summarize", "instructions"]);
+    const { summarize, instructions } = record;
+    if (summarize !== undefined && typeof summarize !== "boolean")
+      throw new Error('"summarize" must be a boolean');
+    if (instructions !== undefined && typeof instructions !== "string")
+      throw new Error('"instructions" must be a string');
+    return {
+      agentId: readString(record, "agentId"),
+      targetId: readString(record, "targetId"),
+      ...(summarize !== undefined ? { summarize } : {}),
+      ...(instructions?.trim() ? { instructions } : {}),
+    };
+  },
   answerDialog(input: unknown): Parameters<RadianApi["agents"]["answerDialog"]>[0] {
     const record = readObject(input, ["agentId", "dialogId", "answer"]);
     return {

@@ -85,6 +85,9 @@ else {
       win.webContents.send(IPC.sessionsChanged, withHome(list));
     });
     const agents = new AgentHost({
+      bridgePath: app.isPackaged
+        ? join(process.resourcesPath, "radian-bridge.js")
+        : join(app.getAppPath(), "src/main/agents/bridge/radian-bridge.js"),
       loadRuntime: loadPiRuntime,
       spawn: (path, args, options) => spawn(path, args, { ...options, stdio: "pipe" }),
       findSession: async (file) => (await sessions.list()).sessions.find((session) => session.file === file),

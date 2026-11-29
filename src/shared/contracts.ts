@@ -156,6 +156,34 @@ export interface CompactResult {
   estimatedTokensAfter?: number;
 }
 
+/** What comes back into the composer when navigation rewinds to before a message. */
+export interface NavigateResult {
+  editorText?: string;
+  editorImages?: PromptImage[];
+}
+
+/** One session entry, reduced to what a tree view needs. */
+export interface TreeEntry {
+  id: string;
+  parentId: string | null;
+  kind: "user" | "assistant" | "tool" | "custom" | "branchSummary" | "compaction" | "other";
+  /** Text, whitespace collapsed, at most 200 characters: user, assistant, custom and summary entries. */
+  preview?: string;
+  /** True when a user or custom message also carried images. */
+  hasImages?: boolean;
+  /** ISO 8601. */
+  timestamp: string;
+  /** Label pi attached to the entry, if any. */
+  label?: string;
+}
+
+export interface SessionTree {
+  /** Current position; null for an empty session. */
+  leafId: string | null;
+  /** In append order, so every parent comes before its children. */
+  entries: TreeEntry[];
+}
+
 /** What Stop took back from pi's queue, also when the abort itself then failed. */
 export interface StopResult {
   queued: QueuedMessages;
@@ -184,6 +212,8 @@ export type HostEvent =
    * `reloadPending` is true while a run is still going; Radian reloads once it settles.
    */
   | { type: "host_external_change"; reloadPending: boolean }
+  /** The active branch moved (navigate); replaces the conversation. */
+  | { type: "host_navigated"; messages: AgentMessage[]; leafId: string | null }
   /** pi was restarted on the same session file to pick up outside changes; replaces the conversation. */
   | {
       type: "host_reloaded";
@@ -207,6 +237,8 @@ export const IPC = {
   agentsPrompt: "agents:prompt",
   agentsAbort: "agents:abort",
   agentsDequeue: "agents:dequeue",
+  agentsTree: "agents:tree",
+  agentsNavigate: "agents:navigate",
   agentsStats: "agents:stats",
   agentsCompact: "agents:compact",
   agentsModels: "agents:models",
@@ -256,6 +288,19 @@ export interface RadianApi {
      * renderer only offers it while idle. Waits as long as the summary takes.
      */
     compact(input: { agentId: string; instructions?: string }): Promise<Result<CompactResult>>;
+    /** The session's entries as a tree, without message bodies (`get_tree`). */
+    tree(input: { agentId: string }): Promise<Result<SessionTree>>;
+    /**
+     * Moves the active branch, like `/tree` in the pi terminal app. Targeting a user message continues
+     * from just before it and returns its text for editing; any other entry continues after it.
+     * With `summarize`, pi first summarizes the branch being left. Only while idle.
+     */
+    navigate(input: {
+      agentId: string;
+      targetId: string;
+      summarize?: boolean;
+      instructions?: string;
+    }): Promise<Result<NavigateResult>>;
     /** Takes the queued messages back out of pi (`clear_queue`), for editing. */
     dequeue(input: { agentId: string }): Promise<Result<QueuedMessages>>;
     models(input: { agentId: string }): Promise<Result<ModelChoices>>;

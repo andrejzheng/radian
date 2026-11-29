@@ -62,6 +62,11 @@ export function registerIpcHandlers(
     const { agentId, instructions } = agentInput.compact(input);
     return agents.compact(agentId, instructions);
   });
+  handle(IPC.agentsTree, (input) => agents.tree(agentInput.agent(input).agentId));
+  handle(IPC.agentsNavigate, (input) => {
+    const { agentId, targetId, summarize, instructions } = agentInput.navigate(input);
+    return agents.navigate(agentId, targetId, summarize, instructions);
+  });
   handle(IPC.agentsDequeue, (input) => agents.dequeue(agentInput.agent(input).agentId));
   handle(IPC.agentsModels, (input) => agents.models(agentInput.agent(input).agentId));
   handle(IPC.agentsSetModel, (input) => {

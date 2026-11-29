@@ -7,6 +7,8 @@ const api = {
   prompt: vi.fn(),
   abort: vi.fn(),
   dequeue: vi.fn(),
+  navigate: vi.fn(),
+  tree: vi.fn(),
 };
 vi.stubGlobal("window", { radian: { agents: api } });
 
@@ -21,7 +23,7 @@ describe("agents store", () => {
     vi.resetAllMocks();
     useAgents.setState({
       agents: { a: fromSnapshot(snapshot) }, active: "a", error: undefined,
-      drafts: {}, attachments: {}, reading: {}, queuedImages: {},
+      drafts: {}, attachments: {}, reading: {}, queuedImages: {}, trees: {}, editing: {},
     });
   });
 
@@ -58,5 +60,26 @@ describe("agents store", () => {
     expect(useAgents.getState().queuedImages.a).toHaveLength(1);
     useAgents.getState().receive({ agentId: "a", events: [{ type: "agent_settled", aborted: false }] });
     expect(useAgents.getState().queuedImages.a).toEqual([]);
+  });
+  it("brings an edited message back with its images and can cancel back to where the user was", async () => {
+    useAgents.setState((s) => ({
+      agents: { a: { ...s.agents.a, status: "idle" } },
+      trees: { a: { tree: { leafId: "reply", entries: [] }, revision: 0 } },
+      attachments: { a: [image("mine")] },
+    }));
+    api.navigate.mockResolvedValueOnce({
+      ok: true, data: { editorText: "first try", editorImages: [{ data: "aGk=", mimeType: "image/png" }] },
+    });
+    await useAgents.getState().navigate("a", "user-1");
+    const state = useAgents.getState();
+    expect(state.drafts.a).toBe("first try");
+    expect(state.attachments.a.map((a) => a.id)).toContain("mine");
+    expect(state.attachments.a).toHaveLength(2);
+    expect(state.editing.a).toMatchObject({ returnTo: "reply", text: "first try" });
+
+    api.navigate.mockResolvedValueOnce({ ok: true, data: {} });
+    await useAgents.getState().cancelEdit("a");
+    expect(api.navigate).toHaveBeenLastCalledWith({ agentId: "a", targetId: "reply" });
+    expect(useAgents.getState()).toMatchObject({ drafts: { a: "" }, attachments: { a: [image("mine")] }, editing: { a: undefined } });
   });
 });

@@ -10,20 +10,26 @@ import type {
   SessionSummary,
   PromptImage,
   CompactResult,
+  NavigateResult,
   QueuedMessages,
   SessionStats,
+  SessionTree,
   StopResult,
   UiAnswer,
 } from "../../shared/contracts";
 import type { AgentMessage, PiEvent, PiModel, PiState } from "../../shared/pi";
 import { RpcClient, rpcExitReason } from "./rpc-client";
 import { SessionMonitor, type WatchSessionDirectory } from "./session-monitor";
+import { editorContent, publicTree, readEntries } from "./session-tree";
 import { UiBroker, type UiClock } from "./ui-broker";
 
 const BATCH_DELAY_MS = 16;
 const IDLE_TIMEOUT_MS = 10 * 60_000;
+const NAVIGATE_COMMAND = "radian-navigate";
+const BRIDGE_STATUS_KEY = "radian-bridge";
 
 interface AgentHostOptions {
+  bridgePath: string;
   loadRuntime: () => Promise<{ path: string; env: NodeJS.ProcessEnv }>;
   spawn: (
     path: string,
@@ -47,6 +53,9 @@ interface Agent {
   stopping?: boolean;
   /** Prompts sent that pi has not answered yet. */
   prompting: number;
+  compacting?: boolean;
+  navigation?: { statusText?: string };
+  pendingBranch?: boolean;
   rpc: RpcClient;
   ui: UiBroker;
   status: AgentStatus;
@@ -91,6 +100,33 @@ interface PiSessionStats {
 async function clearQueue(rpc: RpcClient): Promise<QueuedMessages> {
   const { steering, followUp } = await rpc.request<QueuedMessages>("clear_queue");
   return { steering: steering ?? [], followUp: followUp ?? [] };
+}
+
+function requireNoNavigation(agent: Agent): void {
+  if (agent.navigation) throw new Error("Wait for the current branch switch to finish.");
+}
+
+function requireNavigationIdle(agent: Agent): void {
+  if (agent.status !== "idle" || agent.prompting > 0 || agent.stopping)
+    throw new Error("Wait for pi to finish before switching branches.");
+  if (agent.compacting) throw new Error("Wait for compaction to finish before switching branches.");
+  if (agent.ui.hasDialogs) throw new Error("Answer or dismiss the pending dialog before switching branches.");
+}
+
+function checkNavigationResult(statusText: string | undefined): void {
+  let result: { status?: unknown; message?: unknown } | null | undefined;
+  if (statusText !== undefined) {
+    try {
+      result = JSON.parse(statusText);
+    } catch {
+      throw new Error("The Radian bridge returned an invalid branch switching result.");
+    }
+  }
+  if (result?.status === "ok") return;
+  if (result?.status === "cancelled") throw new Error("Branch switching was cancelled.");
+  if (result?.status === "error" && typeof result.message === "string")
+    throw new Error(result.message);
+  throw new Error("The Radian bridge did not report a branch switching result.");
 }
 
 export class AgentHost {
@@ -143,7 +179,10 @@ export class AgentHost {
     images?: PromptImage[],
   ): Promise<{ disposition: "started" | "queued" | "handled" }> {
     return this.command(agentId, async (rpc, agent) => {
+      requireNoNavigation(agent);
       if (agent.stopping) throw new Error("pi is stopping. Send again once it has stopped.");
+      if (message === `/${NAVIGATE_COMMAND}` || message.startsWith(`/${NAVIGATE_COMMAND} `))
+        throw new Error("Use the session tree to switch branches.");
       const settles = agent.settles;
       // pi treats the turn as active while input hooks run, before it answers; compacting then would abort it.
       agent.prompting++;
@@ -161,9 +200,12 @@ export class AgentHost {
       }
       // pi answers before agent_start; treat the turn as running now so nothing reloads pi under it,
       // unless the whole run already settled before the response arrived.
-      if (result.disposition === "started" && agent.status === "idle" && agent.settles === settles) {
-        agent.isStreaming = true;
-        this.setStatus(agent, "running");
+      if (result.disposition === "started") {
+        agent.pendingBranch = false;
+        if (agent.status === "idle" && agent.settles === settles) {
+          agent.isStreaming = true;
+          this.setStatus(agent, "running");
+        }
       }
       return result;
     });
@@ -212,14 +254,81 @@ export class AgentHost {
 
   async compact(agentId: string, instructions?: string): Promise<CompactResult> {
     return this.command(agentId, async (rpc, agent) => {
+      requireNoNavigation(agent);
       // pi aborts a running turn to compact; never let a click do that by surprise.
-      if (agent.status !== "idle" || agent.prompting > 0) throw new Error("Wait for pi to finish before compacting.");
-      // The summary is a model call of its own and can take minutes; process exit still rejects.
-      const { tokensBefore, estimatedTokensAfter } = await rpc.request<CompactResult>(
-        "compact", instructions ? { customInstructions: instructions } : {}, { timeoutMs: false },
-      );
-      return { tokensBefore, estimatedTokensAfter };
+      if (agent.status !== "idle" || agent.prompting > 0 || agent.compacting)
+        throw new Error("Wait for pi to finish before compacting.");
+      agent.compacting = true;
+      try {
+        // The summary is a model call of its own and can take minutes; process exit still rejects.
+        const { tokensBefore, estimatedTokensAfter } = await rpc.request<CompactResult>(
+          "compact", instructions ? { customInstructions: instructions } : {}, { timeoutMs: false },
+        );
+        return { tokensBefore, estimatedTokensAfter };
+      } finally {
+        agent.compacting = false;
+      }
     });
+  }
+
+  tree(agentId: string): Promise<SessionTree> {
+    return this.command(agentId, publicTree);
+  }
+
+  navigate(agentId: string, targetId: string, summarize?: boolean, instructions?: string): Promise<NavigateResult> {
+    return this.command(agentId, async (rpc, agent) => {
+      requireNoNavigation(agent);
+      requireNavigationIdle(agent);
+      const navigation: NonNullable<Agent["navigation"]> = {};
+      agent.navigation = navigation;
+      try {
+        const { leafId: previousLeafId, entries: before } = await readEntries(rpc);
+        const target = before.find((entry) => entry.id === targetId);
+        if (!target) throw new Error(`Entry ${targetId} not found in the session tree.`);
+        const state = await rpc.request<PiState & { isCompacting?: boolean }>("get_state");
+        this.requireActive(agent, rpc);
+        requireNavigationIdle(agent);
+        if (state.isStreaming) throw new Error("Wait for pi to finish before switching branches.");
+        if (state.isCompacting) throw new Error("Wait for compaction to finish before switching branches.");
+        if (targetId === previousLeafId) return {};
+
+        await this.requireBridge(rpc);
+        this.requireActive(agent, rpc);
+        requireNavigationIdle(agent);
+        const editor = editorContent(target);
+        navigation.statusText = undefined;
+        await rpc.request("prompt", {
+          message: `/${NAVIGATE_COMMAND} ${JSON.stringify({ targetId, summarize, instructions })}`,
+        }, { timeoutMs: false });
+        checkNavigationResult(navigation.statusText);
+
+        // Pi only persists the leaf position by appending an entry, so idle reclamation could lose it.
+        agent.pendingBranch = true;
+        const { entries, leafId } = await rpc.request<{ entries: { id: string }[]; leafId: string | null }>("get_entries");
+        agent.pendingBranch = leafId !== (entries.at(-1)?.id ?? null);
+        const { messages } = await rpc.request<{ messages: AgentMessage[] }>("get_messages");
+        this.requireActive(agent, rpc);
+        this.enqueue(agent, { type: "host_navigated", messages, leafId });
+        return editor ?? {};
+      } finally {
+        agent.navigation = undefined;
+      }
+    });
+  }
+
+  private async requireBridge(rpc: RpcClient): Promise<void> {
+    type Command = { name: string; source: string; sourceInfo?: { path?: string } };
+    const unavailable = "Branch switching is unavailable because pi did not load the Radian bridge.";
+    let commands: Command[];
+    try {
+      ({ commands } = await rpc.request<{ commands: Command[] }>("get_commands"));
+    } catch (error) {
+      throw new Error(unavailable, { cause: error });
+    }
+    // Reloading extensions can change the available commands without restarting the child.
+    if (!commands?.some(({ name, source, sourceInfo }) =>
+      name === NAVIGATE_COMMAND && source === "extension" && sourceInfo?.path === this.options.bridgePath))
+      throw new Error(unavailable);
   }
 
   async dequeue(agentId: string): Promise<QueuedMessages> {
@@ -249,6 +358,7 @@ export class AgentHost {
 
   async setModel(agentId: string, provider: string, modelId: string): Promise<null> {
     await this.command(agentId, async (rpc, agent) => {
+      requireNoNavigation(agent);
       await rpc.request("set_model", { provider, modelId });
       await this.refreshState(agent);
     });
@@ -256,7 +366,10 @@ export class AgentHost {
   }
 
   async setThinkingLevel(agentId: string, level: string): Promise<null> {
-    await this.command(agentId, (rpc) => rpc.request("set_thinking_level", { level }));
+    await this.command(agentId, (rpc, agent) => {
+      requireNoNavigation(agent);
+      return rpc.request("set_thinking_level", { level });
+    });
     return null;
   }
 
@@ -323,7 +436,8 @@ export class AgentHost {
     { path, env }: Awaited<ReturnType<AgentHostOptions["loadRuntime"]>>,
     file?: string,
   ): RpcClient {
-    const args = file === undefined ? ["--mode", "rpc"] : ["--mode", "rpc", "--session", file];
+    const args = ["--mode", "rpc", "-e", this.options.bridgePath];
+    if (file !== undefined) args.push("--session", file);
     const child = this.options.spawn(path, args, { cwd, env });
     const currentAgent = () => {
       const agent = this.agents.get(agentId);
@@ -337,6 +451,11 @@ export class AgentHost {
       onExtensionUi: (request) => {
         const agent = currentAgent();
         if (!agent || agent.closing || agent.status === "exited") return;
+        if (request.method === "setStatus" && request.statusKey === BRIDGE_STATUS_KEY) {
+          if (agent.navigation && typeof request.statusText === "string")
+            agent.navigation.statusText = request.statusText;
+          return;
+        }
         agent.ui.receive(request, rpc);
       },
       onExit: (exit) => {
@@ -435,6 +554,7 @@ export class AgentHost {
     if (agent.closing || agent.status === "exited") return;
     this.enqueue(agent, event);
     if (event.type === "agent_settled") agent.settles++;
+    if (event.type === "agent_start") agent.pendingBranch = false;
     if (event.type === "agent_start" || event.type === "agent_settled") {
       agent.isStreaming = event.type === "agent_start";
       if (agent.status !== "starting") this.setStatus(agent, agent.isStreaming ? "running" : "idle");
@@ -489,6 +609,7 @@ export class AgentHost {
       agent.rpc = this.spawnRpc(agent.id, agent.cwd, runtime, file);
       agent.state = undefined;
       agent.isStreaming = undefined;
+      agent.pendingBranch = false;
       const { agentId: _agentId, cwd: _cwd, ...snapshot } = await this.snapshot(agent);
       this.enqueue(agent, { type: "host_reloaded", snapshot });
       this.setStatus(agent, snapshot.status);
@@ -538,7 +659,7 @@ export class AgentHost {
     this.clock.clearTimeout(agent.idleTimer);
     agent.idleTimer = undefined;
     // A command still in flight (a compaction, an extension command) is work, even while idle.
-    if (agent.status !== "idle" || agent.closing || agent.ui.hasDialogs || agent.commands > 0) return;
+    if (agent.status !== "idle" || agent.closing || agent.ui.hasDialogs || agent.commands > 0 || agent.pendingBranch) return;
     const remaining = IDLE_TIMEOUT_MS - (this.clock.now() - agent.lastCommandAt);
     agent.idleTimer = this.clock.setTimeout(() => {
       agent.idleTimer = undefined;

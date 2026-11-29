@@ -83,4 +83,26 @@ describe("agent IPC input", () => {
     expect(agentInput.compact({ agentId: "a", instructions: "focus" })).toEqual({ agentId: "a", instructions: "focus" });
     expect(() => agentInput.compact({ agentId: "a", instructions: 1 })).toThrow('"instructions"');
   });
+  it("accepts branch navigation inputs and drops blank instructions", () => {
+    const input = { agentId: "a", targetId: "entry" };
+    expect(agentInput.navigate(input)).toStrictEqual(input);
+    expect(agentInput.navigate({ ...input, summarize: false, instructions: " \n " }))
+      .toStrictEqual({ ...input, summarize: false });
+    expect(agentInput.navigate({ ...input, summarize: true, instructions: "  preserve\n" }))
+      .toStrictEqual({ ...input, summarize: true, instructions: "  preserve\n" });
+  });
+
+  it.each([
+    [{ agentId: "" }, "agentId"],
+    [{ targetId: undefined }, "targetId"],
+    [{ targetId: [] }, "targetId"],
+    [{ targetId: " \t " }, "targetId"],
+    [{ summarize: "true" }, "summarize"],
+    [{ summarize: null }, "summarize"],
+    [{ instructions: true }, "instructions"],
+    [{ instructions: null }, "instructions"],
+    [{ extra: undefined }, "unexpected field"],
+  ])("rejects invalid branch navigation fields %j", (invalid, field) => {
+    expect(() => agentInput.navigate({ agentId: "a", targetId: "entry", ...invalid })).toThrow(field);
+  });
 });

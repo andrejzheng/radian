@@ -160,4 +160,13 @@ describe("reduce", () => {
     view = fold([{ type: "compaction_start", reason: "manual" }, { type: "compaction_end", reason: "manual", aborted: true }]);
     expect(view).toMatchObject({ compacting: undefined, messages: [], notice: undefined });
   });
+  it("replaces the conversation when the active branch moves", () => {
+    const stale = fold([
+      { type: "message_start", message: assistant },
+      { type: "tool_execution_start", toolCallId: "t1", toolName: "bash", args: {} },
+    ]);
+    const other = [{ role: "user", content: "the other version", timestamp: 2 }] as const;
+    const view = reduce(stale, { type: "host_navigated", messages: [...other], leafId: "x" });
+    expect(view).toMatchObject({ messages: other, streaming: undefined, tools: {} });
+  });
 });

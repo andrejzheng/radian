@@ -10,10 +10,23 @@ import type { AgentEventBatch, SessionSummary, UiAnswer, UiDialog } from "../../
 import { AgentHost } from "./host";
 
 const fixture = fileURLToPath(new URL("./fixtures/fake-pi.mjs", import.meta.url));
+const bridgePath = fileURLToPath(new URL("./bridge/radian-bridge.js", import.meta.url));
 const idleMs = 10 * 60_000;
 const header = { type: "session", version: 3, id: "session-id" };
 const sessionInfo = { type: "session_info", id: "name", parentId: null, name: "Saved conversation" };
 const history = message("history", "History 1", sessionInfo.id);
+const answer = {
+  type: "message", id: "answer", parentId: history.id,
+  message: { role: "assistant", content: [{ type: "text", text: "First answer" }], timestamp: 2 },
+};
+const editText = "  Revise\nwith spacing";
+const imageBlock = { type: "image", data: "aGk=", mimeType: "image/png" };
+const editContent = [
+  { type: "text", text: "  Revise\n" }, imageBlock, { type: "text", text: "with spacing" },
+];
+const userEdit = { ...message("user-edit", "", answer.id), message: { role: "user", content: editContent, timestamp: 3 } };
+const customEdit = { type: "custom_message", id: "custom-edit", parentId: answer.id, content: editContent };
+const latest = { ...answer, id: "latest", parentId: userEdit.id };
 const emptyUi = { dialogs: [], statuses: {}, widgets: {} };
 const select = { id: "select", method: "select", title: "Pick a colour", options: ["red", "blue"] } as const;
 const confirm = { id: "confirm", method: "confirm", title: "Continue?", message: "This will take a while." } as const;
@@ -55,6 +68,7 @@ describe("AgentHost", () => {
       return watcher;
     });
     host = new AgentHost({
+      bridgePath,
       loadRuntime,
       spawn: start,
       findSession,
@@ -102,6 +116,10 @@ describe("AgentHost", () => {
     return host.prompt(agentId, `ui ${JSON.stringify(requests)}`);
   }
 
+  function writeNavigationHistory() {
+    return appendFile(summary.file, jsonl(answer, userEdit, customEdit, latest));
+  }
+
   beforeEach(async () => {
     cwd = await realpath(await mkdtemp(join(tmpdir(), "radian-agent-")));
     summary = {
@@ -145,7 +163,7 @@ describe("AgentHost", () => {
     const { env, start } = setup();
     const [snapshot, concurrent] = await Promise.all([host.open(summary.file), host.open(summary.file)]);
     expect(start).toHaveBeenCalledExactlyOnceWith(
-      process.execPath, ["--mode", "rpc", "--session", summary.file], { cwd, env },
+      process.execPath, ["--mode", "rpc", "-e", bridgePath, "--session", summary.file], { cwd, env },
     );
     expect(concurrent.agentId).toBe(snapshot.agentId);
     expect(snapshot).toEqual({
@@ -170,7 +188,7 @@ describe("AgentHost", () => {
   it("watches a new session's directory even when its reserved path does not exist yet", async () => {
     const { env, start, watchSessionDirectory } = setup({ flags: ["--streaming"] });
     const snapshot = await host.create(cwd);
-    expect(start).toHaveBeenCalledExactlyOnceWith(process.execPath, ["--mode", "rpc"], { cwd, env });
+    expect(start).toHaveBeenCalledExactlyOnceWith(process.execPath, ["--mode", "rpc", "-e", bridgePath], { cwd, env });
     expect(snapshot).toMatchObject({ cwd, status: "running", messages: [], sessionFile: join(cwd, "fake-persisted.jsonl") });
     expect(existsSync(snapshot.sessionFile!)).toBe(false);
     expect(watchSessionDirectory).toHaveBeenCalledExactlyOnceWith(cwd, expect.any(Function));
@@ -614,6 +632,190 @@ describe("AgentHost", () => {
     expect(child.stdin.writableEnded).toBe(true);
   });
 
+  it("lists entries in append order, folds labels onto their targets, and exposes only summaries", async () => {
+    const timestamp = (second: number) => `2026-11-29T01:00:${String(second).padStart(2, "0")}.000Z`;
+    const longText = "x".repeat(250);
+    const entries = [
+      { ...sessionInfo, timestamp: timestamp(1) },
+      { ...userEdit, parentId: sessionInfo.id, timestamp: timestamp(2), message: {
+        ...userEdit.message, content: [{ type: "text", text: `  First\t\n${longText}` }, imageBlock],
+      } },
+      { ...customEdit, parentId: sessionInfo.id, timestamp: timestamp(3) },
+      { ...answer, parentId: userEdit.id, timestamp: timestamp(4), message: {
+        ...answer.message, content: [{ type: "thinking", thinking: "private reasoning" }, ...answer.message.content],
+      } },
+      { type: "message", id: "tool", parentId: answer.id, timestamp: timestamp(5),
+        message: { role: "toolResult", content: [{ type: "text", text: "tool output" }] } },
+      { type: "branch_summary", id: "branch", parentId: customEdit.id, timestamp: timestamp(6), summary: "Branch\n summary" },
+      { type: "compaction", id: "compact", parentId: "tool", timestamp: timestamp(2), summary: "  Compact summary  " },
+      { type: "label", id: "label", parentId: "compact", timestamp: timestamp(8), targetId: "branch", label: "Bookmark" },
+    ];
+    await writeFile(summary.file, jsonl(header, ...entries));
+    setup();
+    const { agentId } = await host.open(summary.file);
+    const tree = await host.tree(agentId);
+    const byId = new Map(entries.map(({ id, parentId, timestamp }) => [id, { id, parentId, timestamp }]));
+    expect(tree).toStrictEqual({
+      leafId: "label",
+      entries: [
+        { ...byId.get(sessionInfo.id), kind: "other" },
+        { ...byId.get(userEdit.id), kind: "user", preview: `First ${"x".repeat(194)}`, hasImages: true },
+        { ...byId.get(customEdit.id), kind: "custom", preview: "Revise with spacing", hasImages: true },
+        { ...byId.get(answer.id), kind: "assistant", preview: "First answer" },
+        { ...byId.get("tool"), kind: "tool" },
+        { ...byId.get("branch"), kind: "branchSummary", preview: "Branch summary", label: "Bookmark" },
+        { ...byId.get("compact"), kind: "compaction", preview: "Compact summary" },
+        { ...byId.get("label"), kind: "other" },
+      ],
+    });
+    expect(JSON.stringify(tree)).not.toMatch(/aGk=|private reasoning|tool output/);
+    expect(JSON.stringify(tree)).not.toContain(longText);
+  });
+
+  it.each([userEdit.id, customEdit.id, answer.id])("moves to %s and returns full text only for editable messages", async (targetId) => {
+    const { events } = setup();
+    await writeNavigationHistory();
+    const { agentId } = await host.open(summary.file);
+    await requestUi(agentId, { id: "normal-status", method: "setStatus", statusKey: "normal", statusText: "Visible" });
+    // Images in the edited message come back too, so resending keeps them.
+    await expect(host.navigate(agentId, targetId)).resolves.toEqual(
+      targetId === answer.id ? {} : { editorText: editText, editorImages: [{ data: "aGk=", mimeType: "image/png" }] },
+    );
+    await expect(host.tree(agentId)).resolves.toMatchObject({ leafId: answer.id });
+    const snapshot = await host.open(summary.file);
+    expect(snapshot.ui.statuses).toEqual({ normal: "Visible" });
+    expect(events().filter(({ type }) => type === "host_navigated")).toEqual([
+      { type: "host_navigated", leafId: answer.id, messages: [history.message, answer.message] },
+    ]);
+    expect(events().filter(({ type }) => type === "host_ui_status")).toEqual([
+      { type: "host_ui_status", key: "normal", text: "Visible" },
+    ]);
+  });
+
+  it("leaves the current user leaf and editor alone without dispatching the bridge", async () => {
+    const { events } = setup();
+    const { agentId } = await host.open(summary.file);
+    await expect(host.navigate(agentId, history.id, true)).resolves.toEqual({});
+    await vi.advanceTimersByTimeAsync(16);
+    expect(events().map(({ type }) => type)).not.toContain("host_navigated");
+    expect(events().map(({ type }) => type)).not.toContain("test_prompt");
+  });
+
+  it.each([
+    ["--streaming", "Wait for pi to finish"],
+    ["--compacting", "Wait for compaction to finish"],
+    ["--no-bridge", "Branch switching is unavailable"],
+    ["--bridge-template", "Branch switching is unavailable"],
+  ])("refuses navigation without sending a prompt when pi has %s", async (flag, error) => {
+    const { events } = setup({ flags: [flag] });
+    const { agentId } = await host.open(summary.file);
+    await expect(host.navigate(agentId, sessionInfo.id)).rejects.toThrow(error);
+    await vi.advanceTimersByTimeAsync(16);
+    expect(events().map(({ type }) => type)).not.toContain("test_prompt");
+    expect(events().map(({ type }) => type)).not.toContain("host_navigated");
+  });
+
+  it("refuses navigation while a prompt, a manual compaction or an extension dialog is in flight", async () => {
+    const { events } = setup({ flags: ["--slow-compact"] });
+    const { agentId } = await host.open(summary.file);
+    const prompting = host.prompt(agentId, "slow-hook");
+    await expect(host.navigate(agentId, sessionInfo.id)).rejects.toThrow("Wait for pi to finish");
+    await prompting;
+    const compacting = host.compact(agentId);
+    await expect(host.navigate(agentId, sessionInfo.id)).rejects.toThrow("Wait for compaction to finish");
+    await compacting;
+    await requestUi(agentId, confirm);
+    await expect(host.navigate(agentId, sessionInfo.id)).rejects.toThrow("pending dialog");
+    await vi.advanceTimersByTimeAsync(16);
+    expect(events().map(({ type }) => type)).not.toContain("test_prompt");
+    expect(events().map(({ type }) => type)).not.toContain("host_navigated");
+  });
+
+  it.each([
+    ["--fail-navigation", "Fake navigation failed"],
+    ["--cancel-navigation", "Branch switching was cancelled"],
+  ])("rejects %s without publishing a navigation or bridge status", async (flag, error) => {
+    const { events } = setup({ flags: [flag] });
+    const { agentId } = await host.open(summary.file);
+    await expect(host.navigate(agentId, sessionInfo.id)).rejects.toThrow(error);
+    await expect(host.tree(agentId)).resolves.toMatchObject({ leafId: history.id });
+    await vi.advanceTimersByTimeAsync(16);
+    expect(events().map(({ type }) => type)).not.toContain("host_navigated");
+    expect(events().map(({ type }) => type)).not.toContain("host_ui_status");
+  });
+
+  it("waits for the bridge without a timeout, but fails if pi exits", async () => {
+    const { events } = setup({ flags: ["--hang-navigation"] });
+    const { agentId } = await host.open(summary.file);
+    const navigation = host.navigate(agentId, sessionInfo.id, true);
+    const rejected = expect(navigation).rejects.toThrow("pi exited");
+    await vi.waitFor(() => expect(events().some(({ type }) => type === "test_prompt")).toBe(true));
+    await expect(host.prompt(agentId, "racing prompt")).rejects.toThrow("current branch switch");
+    await expect(host.navigate(agentId, sessionInfo.id)).rejects.toThrow("current branch switch");
+    await vi.advanceTimersByTimeAsync(idleMs + 1);
+    expect(children[0].stdin.writableEnded).toBe(false);
+    children[0].kill("SIGKILL");
+    await rejected;
+    expect(events().map(({ type }) => type)).not.toContain("host_navigated");
+  });
+
+  it.each([false, true])("pins a position that was not appended (summarize=%s) until the next run starts", async (summarize) => {
+    setup();
+    await writeNavigationHistory();
+    const { agentId } = await host.open(summary.file);
+    const [child] = children;
+    if (summarize) await host.navigate(agentId, sessionInfo.id);
+    await host.navigate(agentId, answer.id, summarize);
+    expect((await host.tree(agentId)).leafId).toBe(answer.id);
+    await vi.advanceTimersByTimeAsync(idleMs + 1);
+    expect(child.stdin.writableEnded).toBe(false);
+    await requestUi(agentId);
+    await vi.advanceTimersByTimeAsync(idleMs + 1);
+    expect(child.stdin.writableEnded).toBe(false);
+
+    await host.prompt(agentId, "hold");
+    const entry = JSON.parse((await readFile(summary.file, "utf8")).trimEnd().split("\n").at(-1)!);
+    expect(entry.parentId).toBe(answer.id);
+    await host.abort(agentId);
+    const closed = once(child, "close");
+    await vi.advanceTimersByTimeAsync(idleMs);
+    await closed;
+    expect(child.exitCode).toBe(0);
+  });
+
+  it("recognizes a saved branch summary as its own write and reclaims the idle process", async () => {
+    const { events, start, watchers } = setup();
+    await writeNavigationHistory();
+    const { agentId } = await host.open(summary.file);
+    const [child] = children;
+    await host.navigate(agentId, answer.id, true, "Summary instructions");
+    const summaryEntry = JSON.parse((await readFile(summary.file, "utf8")).trimEnd().split("\n").at(-1)!);
+    expect(summaryEntry).toMatchObject({ type: "branch_summary", parentId: answer.id, summary: "Summary instructions" });
+    await checkChange(child, () => watchers[0].change(basename(summary.file)));
+    expect(events()).toContainEqual({ type: "host_navigated", leafId: summaryEntry.id,
+      messages: [history.message, answer.message, { role: "branchSummary", summary: "Summary instructions" }] });
+    expect(events().map(({ type }) => type)).not.toContain("host_external_change");
+    expect(start).toHaveBeenCalledTimes(1);
+
+    const closed = once(child, "close");
+    await vi.advanceTimersByTimeAsync(idleMs);
+    await closed;
+    expect(child.exitCode).toBe(0);
+  });
+
+  it("resumes idle reclamation when switching back to the last appended entry without a summary", async () => {
+    setup();
+    await writeNavigationHistory();
+    const { agentId } = await host.open(summary.file);
+    const [child] = children;
+    await host.navigate(agentId, answer.id);
+    await host.navigate(agentId, latest.id);
+    const closed = once(child, "close");
+    await vi.advanceTimersByTimeAsync(idleMs);
+    await closed;
+    expect(child.exitCode).toBe(0);
+  });
+
   it("sends attached images to pi as image content", async () => {
     const { events } = setup();
     const { agentId } = await host.open(summary.file);
@@ -698,7 +900,7 @@ describe("AgentHost", () => {
     await checkChange(children[0], () => watchers[0].change(basename(summary.file)));
     await vi.waitFor(() => expect(events().at(-1)).toEqual({ type: "host_status", status: "idle", exitReason: undefined }));
     expect(start).toHaveBeenNthCalledWith(2, process.execPath,
-      ["--mode", "rpc", "--session", summary.file], { cwd, env });
+      ["--mode", "rpc", "-e", bridgePath, "--session", summary.file], { cwd, env });
     expect(onEvents.mock.calls.every(([batch]) => batch.agentId === agentId)).toBe(true);
     expect(events()).toEqual([
       { type: "host_status", status: "starting", exitReason: undefined },
@@ -742,7 +944,7 @@ describe("AgentHost", () => {
       { id: "status", method: "setStatus", statusKey: "extension", statusText: "Waiting" },
       { id: "widget", method: "setWidget", widgetKey: "extension", widgetLines: ["Waiting"] },
     );
-    const outsideEntries = [message("first-external", "First"), message("second-external", "Second")];
+    const outsideEntries = [message("first-external", "First"), message("second-external", "Second", "first-external")];
     for (const entry of outsideEntries) {
       await appendFile(summary.file, jsonl(entry));
       await checkChange(children[0], () => watchers[0].change(basename(summary.file)));

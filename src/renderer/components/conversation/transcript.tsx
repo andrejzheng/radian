@@ -1,5 +1,13 @@
-import { IconAlertTriangle, IconInfoCircle, IconRefresh, IconTerminal2 } from "@tabler/icons-react";
-import { useMemo } from "react";
+import {
+  IconAlertTriangle,
+  IconChevronLeft,
+  IconChevronRight,
+  IconInfoCircle,
+  IconPencil,
+  IconRefresh,
+  IconTerminal2,
+} from "@tabler/icons-react";
+import { useEffect, useMemo, type ReactNode } from "react";
 import { Virtuoso } from "react-virtuoso";
 import type {
   AgentMessage,
@@ -9,6 +17,7 @@ import type {
   TextContent,
   UserMessage,
 } from "../../../shared/pi";
+import { userBranches, type UserBranch } from "@/agents/branches";
 import type { AgentView, Notice } from "@/agents/reduce";
 import { buildRows, type Row } from "@/agents/rows";
 import { Button } from "@/components/ui/button";
@@ -21,12 +30,47 @@ function plainText(content: string | (TextContent | ImageContent)[]): string {
   return content.map((b) => (b.type === "text" ? b.text : "[image]")).join("\n");
 }
 
-function UserRow({ message }: { message: UserMessage }) {
+/** Actions under a user message: switch between the alternatives sent in its place, or edit it. */
+function BranchBar({ agentId, branch, idle }: { agentId: string; branch?: UserBranch; idle: boolean }) {
+  const navigate = useAgents((s) => s.navigate);
+  if (!branch) return null;
+  const { siblings, index, tips } = branch;
+  const go = (i: number) => void navigate(agentId, tips[siblings[i]]);
+  const hint = idle ? undefined : "Available when pi finishes";
+  return (
+    <div className="flex items-center gap-0.5 text-[12px] text-muted-foreground">
+      {siblings.length > 1 && (
+        <>
+          <Button variant="ghost" size="icon-xs" aria-label="Previous version" title={hint} disabled={!idle || index === 0} onClick={() => go(index - 1)}>
+            <IconChevronLeft />
+          </Button>
+          <span className="tabular-nums">{index + 1} / {siblings.length}</span>
+          <Button variant="ghost" size="icon-xs" aria-label="Next version" title={hint} disabled={!idle || index === siblings.length - 1} onClick={() => go(index + 1)}>
+            <IconChevronRight />
+          </Button>
+        </>
+      )}
+      <Button
+        variant="ghost"
+        size="icon-xs"
+        aria-label="Edit message"
+        title={hint ?? "Edit and resend; the current replies stay as another version"}
+        disabled={!idle}
+        className={siblings.length > 1 ? "" : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100"}
+        onClick={() => void navigate(agentId, branch.entryId)}
+      >
+        <IconPencil />
+      </Button>
+    </div>
+  );
+}
+
+function UserRow({ message, bar }: { message: UserMessage; bar?: ReactNode }) {
   const blocks = typeof message.content === "string" ? [{ type: "text" as const, text: message.content }] : message.content;
   const images = blocks.filter((b): b is ImageContent => b.type === "image");
   const text = blocks.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n");
   return (
-    <div className="flex flex-col items-end gap-2 pt-3">
+    <div className="group flex flex-col items-end gap-1.5 pt-3">
       {images.length > 0 && (
         <div className="flex max-w-[85%] flex-wrap justify-end gap-2">
           {images.map((image, i) => (
@@ -44,6 +88,7 @@ function UserRow({ message }: { message: UserMessage }) {
           {text}
         </div>
       )}
+      {bar}
     </div>
   );
 }
@@ -73,10 +118,10 @@ function Divider({ label }: { label: string }) {
   );
 }
 
-function MessageRow({ message }: { message: AgentMessage }) {
+function MessageRow({ message, bar }: { message: AgentMessage; bar?: ReactNode }) {
   switch (message.role) {
     case "user":
-      return <UserRow message={message as UserMessage} />;
+      return <UserRow message={message as UserMessage} bar={bar} />;
     case "bashExecution":
       return <BashRow message={message as BashExecutionMessage} />;
     case "compactionSummary":
@@ -94,10 +139,23 @@ function MessageRow({ message }: { message: AgentMessage }) {
   }
 }
 
-function RowView({ row }: { row: Row }) {
+interface Branching {
+  agentId: string;
+  idle: boolean;
+  branches: Map<number, UserBranch>;
+}
+
+function RowView({ row, branching }: { row: Row; branching: Branching }) {
   switch (row.kind) {
-    case "message":
-      return <MessageRow message={row.message} />;
+    case "message": {
+      const branch = branching.branches.get(row.index);
+      return (
+        <MessageRow
+          message={row.message}
+          bar={branch && <BranchBar agentId={branching.agentId} branch={branch} idle={branching.idle} />}
+        />
+      );
+    }
     case "text":
       return <Markdown text={row.text} streaming={row.streaming} />;
     case "activity":
@@ -149,8 +207,29 @@ function Exited({ reason, sessionFile }: { reason?: string; sessionFile?: string
   );
 }
 
+/** Keeps the session tree current: on opening, and whenever the conversation settles or moves. */
+function useBranches(view: AgentView): Map<number, UserBranch> {
+  const loadTree = useAgents((s) => s.loadTree);
+  const stored = useAgents((s) => s.trees[view.agentId]);
+  const { agentId, branchRevision } = view;
+  const live = view.status === "idle";
+  const revision = `${view.messages.length}:${view.status}:${branchRevision}`;
+  // A tree read before the branch last moved would pair messages with the wrong entries.
+  const tree = stored?.revision === branchRevision ? stored.tree : undefined;
+  useEffect(() => {
+    if (!live) return;
+    void loadTree(agentId);
+  }, [agentId, live, revision, loadTree]);
+  // Mid-run the tree lags the messages, so only line them up once pi is idle.
+  return useMemo(
+    () => (tree && live ? userBranches(tree, view.messages) : new Map<number, UserBranch>()),
+    [tree, live, view.messages],
+  );
+}
+
 export function Transcript({ view }: { view: AgentView }) {
   const rows = useMemo(() => buildRows(view), [view]);
+  const branching: Branching = { agentId: view.agentId, idle: view.status === "idle" && !view.compacting, branches: useBranches(view) };
   return (
     <Virtuoso
       key={view.agentId}
@@ -164,7 +243,7 @@ export function Transcript({ view }: { view: AgentView }) {
       increaseViewportBy={{ top: 800, bottom: 400 }}
       itemContent={(_, row) => (
         <div className="mx-auto w-full max-w-3xl px-6 py-2">
-          <RowView row={row} />
+          <RowView row={row} branching={branching} />
         </div>
       )}
       components={{ Header: () => <div className="h-4" />, Footer: () => <div className="h-4" /> }}

@@ -1,4 +1,4 @@
-import { IconArrowUp, IconChevronDown, IconLoader2, IconPhoto, IconPlayerStopFilled } from "@tabler/icons-react";
+import { IconArrowUp, IconChevronDown, IconLoader2, IconPencil, IconPhoto, IconPlayerStopFilled } from "@tabler/icons-react";
 import { useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from "react";
 import type { AgentView } from "@/agents/reduce";
 import { Button } from "@/components/ui/button";
@@ -108,7 +108,8 @@ function isFileDrag(event: DragEvent) {
 }
 
 export function Composer({ view }: { view?: AgentView }) {
-  const { prompt, abort, dequeue, setDraft, attach, detach, compact } = useAgents();
+  const { prompt, abort, dequeue, setDraft, attach, detach, compact, cancelEdit } = useAgents();
+  const editing = useAgents((s) => (view ? s.editing[view.agentId] : undefined));
   const text = useAgents((s) => (view ? (s.drafts[view.agentId] ?? "") : ""));
   const attachments = useAgents((s) => (view ? (s.attachments[view.agentId] ?? NO_ATTACHMENTS) : NO_ATTACHMENTS));
   const setText = (value: string) => view && setDraft(view.agentId, value);
@@ -171,6 +172,20 @@ export function Composer({ view }: { view?: AgentView }) {
         </div>
       )}
       {view && <QueuedMessages queue={view.queue} onEdit={() => void dequeue(view.agentId)} />}
+      {view && editing && (
+        <div className="flex items-center gap-2 px-1 pb-2 text-[12.5px] text-muted-foreground">
+          <IconPencil className="size-3.5" />
+          <span className="flex-1">Editing an earlier message. Sending it starts a new version; the current one stays.</span>
+          <button
+            type="button"
+            className="rounded px-1 hover:text-foreground disabled:opacity-50"
+            disabled={view.status !== "idle"}
+            onClick={() => void cancelEdit(view.agentId)}
+          >
+            Cancel
+          </button>
+        </div>
+      )}
       {view && view.ui.dialogs.length > 0 && (
         <div className="pb-2">
           <DialogCard agentId={view.agentId} dialogs={view.ui.dialogs} />

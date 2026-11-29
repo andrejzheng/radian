@@ -10,6 +10,7 @@ import {
   type QueuedMessages,
   type Result,
   type SessionStats,
+  type SessionTree,
   type UiAnswer,
 } from "../../shared/contracts";
 import { fromSnapshot, reduce, type AgentView } from "../agents/reduce";
@@ -36,6 +37,10 @@ interface AgentsState {
   queuedImages: Record<string, { text: string; attachments: Attachment[] }[]>;
   /** Latest `get_session_stats` per agent. */
   stats: Record<string, SessionStats | undefined>;
+  /** Latest session tree per agent and the view's branch revision it was read at. */
+  trees: Record<string, { tree: SessionTree; revision: number } | undefined>;
+  /** Set while the user is editing an earlier message: where Cancel returns to. */
+  editing: Record<string, { returnTo: string; text: string; imageIds: string[] } | undefined>;
 
   open(file: string): Promise<void>;
   create(): Promise<void>;
@@ -49,6 +54,11 @@ interface AgentsState {
   /** Takes queued messages back into the draft for editing. */
   dequeue(agentId: string): Promise<void>;
   loadStats(agentId: string): Promise<void>;
+  loadTree(agentId: string): Promise<void>;
+  /** Moves the active branch. A user message comes back into the draft for editing. */
+  navigate(agentId: string, targetId: string): Promise<void>;
+  /** Leaves an edit unsent and returns to the branch the user was on. */
+  cancelEdit(agentId: string): Promise<void>;
   compact(agentId: string, instructions?: string): Promise<boolean>;
   answerDialog(agentId: string, dialogId: string, answer: UiAnswer): Promise<void>;
   loadChoices(agentId: string): Promise<void>;
@@ -165,6 +175,8 @@ export const useAgents = create<AgentsState>((set, get) => {
     reading: {},
     queuedImages: {},
     stats: {},
+    trees: {},
+    editing: {},
 
     async open(file) {
       const ticket = ++selection;
@@ -202,6 +214,9 @@ export const useAgents = create<AgentsState>((set, get) => {
       }
       set((s) => {
         const next = apply(s, batch.agentId, s.agents[batch.agentId] ?? view, batch.events);
+        // A run sends the edit (or pi was reloaded under it); either way there is nothing to cancel.
+        if (s.editing[batch.agentId] && batch.events.some((e) => e.type === "agent_start" || e.type === "host_reloaded"))
+          next.editing = { ...s.editing, [batch.agentId]: undefined };
         const kept = s.queuedImages[batch.agentId];
         // Once a run settles, pi has delivered whatever is no longer queued; drop those images.
         if (!kept?.length || !batch.events.some((e) => e.type === "agent_settled")) return next;
@@ -280,6 +295,58 @@ export const useAgents = create<AgentsState>((set, get) => {
       // Quietly: the panel keeps the last figures if pi is busy or gone.
       const result = await window.radian.agents.stats({ agentId }).catch(() => undefined);
       if (result?.ok) set((s) => ({ stats: { ...s.stats, [agentId]: result.data } }));
+    },
+
+    async loadTree(agentId) {
+      // Tag the tree with the branch it was read for; a move while reading makes it stale.
+      const revision = get().agents[agentId]?.branchRevision ?? 0;
+      const result = await window.radian.agents.tree({ agentId }).catch(() => undefined);
+      if (result?.ok) set((s) => ({ trees: { ...s.trees, [agentId]: { tree: result.data, revision } } }));
+    },
+
+    async navigate(agentId, targetId) {
+      const from = get().trees[agentId]?.tree.leafId ?? undefined;
+      const wasEditing = get().editing[agentId];
+      const moved = await command(agentId, () => window.radian.agents.navigate({ agentId, targetId }));
+      if (!moved) return;
+      if (moved.editorText !== undefined) {
+        // Like the pi terminal app: the message comes back into the composer, ahead of any draft.
+        const draft = get().drafts[agentId] ?? "";
+        const images: Attachment[] = (moved.editorImages ?? []).map((image, i) => ({
+          ...image, id: crypto.randomUUID(), name: `image-${i + 1}`,
+        }));
+        set((s) => ({
+          drafts: { ...s.drafts, [agentId]: [moved.editorText, draft].filter((text) => text?.trim()).join("\n\n") },
+          attachments: { ...s.attachments, [agentId]: [...images, ...(s.attachments[agentId] ?? [])] },
+          // Keep the first place the user left, so Cancel undoes a chain of edits.
+          editing: {
+            ...s.editing,
+            [agentId]: from
+              ? { returnTo: wasEditing?.returnTo ?? from, text: moved.editorText ?? "", imageIds: images.map((a) => a.id) }
+              : undefined,
+          },
+        }));
+      } else {
+        set((s) => ({ editing: { ...s.editing, [agentId]: undefined } }));
+      }
+    },
+
+    async cancelEdit(agentId) {
+      const editing = get().editing[agentId];
+      if (!editing) return;
+      set((s) => ({ editing: { ...s.editing, [agentId]: undefined } }));
+      const moved = await command(agentId, () => window.radian.agents.navigate({ agentId, targetId: editing.returnTo }));
+      if (moved === undefined) return;
+      // Take back what the edit put in the composer, unless the user changed it.
+      if (get().drafts[agentId]?.trim() === editing.text.trim()) {
+        set((s) => ({
+          drafts: { ...s.drafts, [agentId]: "" },
+          attachments: {
+            ...s.attachments,
+            [agentId]: (s.attachments[agentId] ?? []).filter((a) => !editing.imageIds.includes(a.id)),
+          },
+        }));
+      }
     },
 
     async compact(agentId, instructions) {
