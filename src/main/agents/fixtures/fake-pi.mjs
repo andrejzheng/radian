@@ -13,12 +13,12 @@ if (bridgePath && !args.includes("--no-bridge")) {
   registerBridge({ registerCommand: (name, options) => commands.set(name, options) });
 }
 const sessionIndex = args.indexOf("--session");
-const sessionFile = sessionIndex === -1
+const sessionFile = args.includes("--no-session") ? undefined : sessionIndex === -1
   ? args.includes("--missing-session-directory")
     ? join(process.cwd(), "not-created", "fake-persisted.jsonl")
     : join(process.cwd(), "fake-persisted.jsonl")
   : args[sessionIndex + 1];
-let persisted = existsSync(sessionFile);
+let persisted = sessionFile !== undefined && existsSync(sessionFile);
 const entries = persisted
   ? readFileSync(sessionFile, "utf8").split("\n").filter(Boolean).map((line) => {
       try { return JSON.parse(line); } catch { return undefined; }
@@ -34,6 +34,7 @@ let model = {
   provider: "fake", id: "one", name: "Model One", reasoning: true, contextWindow: 4096, input: ["text", "image"],
   headers: { Authorization: "fake-secret" },
 };
+let refreshed = false;
 let held;
 let frameTail;
 const queue = { steering: [], followUp: [] };
@@ -50,6 +51,7 @@ function addEntry(type, fields) {
   const entry = { type, id: randomUUID(), parentId: leafId, timestamp: new Date().toISOString(), ...fields };
   entries.push(entry);
   leafId = entry.id;
+  if (sessionFile === undefined) return;
   if (persisted) {
     appendFileSync(sessionFile, encode(entry));
   } else if (type === "message") {
@@ -112,7 +114,7 @@ function handle(command) {
     case "get_commands":
       write(response(command, {
         commands: args.includes("--bridge-template")
-          ? [{ name: "radian-navigate", source: "prompt", sourceInfo: { path: bridgePath } }]
+          ? [...commands.keys()].map((name) => ({ name, source: "prompt", sourceInfo: { path: bridgePath } }))
           : [...commands].map(([name, { description }]) =>
             ({ name, description, source: "extension", sourceInfo: { path: bridgePath } })),
       }));
@@ -141,7 +143,7 @@ function handle(command) {
       }));
       break;
     case "get_available_models":
-      write(response(command, { models: [model] }));
+      write(response(command, { models: refreshed ? [model, { ...model, id: "signed-in" }] : [model] }));
       break;
     case "get_available_thinking_levels":
       write(response(command, { levels: ["off", "medium", "high"] }));
@@ -240,8 +242,16 @@ function handle(command) {
 }
 
 function prompt(command) {
-  if (command.images || command.message.startsWith("/radian-navigate"))
+  if (command.images || command.message.startsWith("/radian-"))
     write({ type: "test_prompt", message: command.message, images: command.images });
+  const [commandName] = command.message.split(" ", 1);
+  if (["/radian-providers", "/radian-refresh-models"].includes(commandName)) {
+    const bridge = commands.get(commandName.slice(1));
+    if (bridge) {
+      void loginCommand(command, bridge, command.message.slice(commandName.length).trim());
+      return;
+    }
+  }
   const bridge = commands.get("radian-navigate");
   if (bridge && command.message.startsWith("/radian-navigate ")) {
     void navigate(command, bridge);
@@ -285,6 +295,35 @@ function prompt(command) {
       response(command, { disposition: "started" }),
     );
   }
+}
+
+async function loginCommand(command, bridge, requestId) {
+  const modelRegistry = {};
+  if (!args.includes("--old-provider-registry")) {
+    Object.assign(modelRegistry, {
+      getAll: () => [model],
+      getRegisteredProviderIds: () => [],
+      getProvider: () => ({ auth: { oauth: {}, apiKey: { login() {} } } }),
+      getProviderDisplayName: () => "Fake Models",
+      getProviderAuthStatus: () => refreshed ? { configured: true, source: "stored" } : { configured: false },
+    });
+  }
+  if (!args.includes("--no-refresh-registry")) {
+    modelRegistry.refresh = async () => {
+      if (isStreaming) throw new Error("Fake registry cannot refresh during a turn");
+      refreshed = true;
+      write({ type: "test_models_refreshed" });
+    };
+  }
+  await bridge.handler(requestId, {
+    modelRegistry,
+    ui: {
+      setStatus(statusKey, statusText) {
+        write({ type: "extension_ui_request", id: randomUUID(), method: "setStatus", statusKey, statusText });
+      },
+    },
+  });
+  write(response(command, { disposition: "handled" }));
 }
 
 async function navigate(command, bridge) {

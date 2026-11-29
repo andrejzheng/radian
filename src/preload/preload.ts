@@ -1,9 +1,21 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
-import { IPC, type AgentEventBatch, type RadianApi, type SessionList } from "../shared/contracts";
+import { IPC, type AgentEventBatch, type LoginTerminalEvent, type RadianApi, type SessionList } from "../shared/contracts";
 
 const api: RadianApi = {
   pi: {
     status: () => ipcRenderer.invoke(IPC.piStatus),
+  },
+  login: {
+    providers: () => ipcRenderer.invoke(IPC.loginProviders),
+    start: (input) => ipcRenderer.invoke(IPC.loginStart, input),
+    write: (input) => ipcRenderer.invoke(IPC.loginWrite, input),
+    resize: (input) => ipcRenderer.invoke(IPC.loginResize, input),
+    stop: (input) => ipcRenderer.invoke(IPC.loginStop, input),
+    onTerminal(callback) {
+      const listener = (_event: IpcRendererEvent, value: LoginTerminalEvent) => callback(value);
+      ipcRenderer.on(IPC.loginTerminal, listener);
+      return () => { ipcRenderer.removeListener(IPC.loginTerminal, listener); };
+    },
   },
   sessions: {
     list: () => ipcRenderer.invoke(IPC.sessionsList),

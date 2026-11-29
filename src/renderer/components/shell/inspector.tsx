@@ -4,6 +4,7 @@ import type { SessionStats } from "../../../shared/contracts";
 import { tokens, type AgentView } from "@/agents/reduce";
 import { Button } from "@/components/ui/button";
 import { useActiveAgent, useAgents } from "@/stores/agents";
+import { useLogin } from "@/stores/login";
 import { usePi } from "@/stores/pi";
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
@@ -138,6 +139,9 @@ export function Inspector() {
           <IconTerminal2 className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
           <PiRow />
         </div>
+        <Button variant="outline" size="sm" className="mt-3" onClick={() => useLogin.getState().setOpen(true)}>
+          Sign in…
+        </Button>
       </Section>
       {view && view.status !== "exited" ? (
         <SessionPanels key={view.agentId} view={view} />

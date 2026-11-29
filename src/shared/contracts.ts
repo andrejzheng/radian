@@ -5,6 +5,8 @@ import type { AgentMessage, PiEvent, PiModel } from "./pi";
  * every RPC feature Radian uses against a given pi; 1.0.0 passes all of them.
  */
 export const MIN_PI_VERSION = "1.0.0";
+/** `pi auth login`, which signing in from Radian runs, arrived in pi 1.5.1. */
+export const MIN_LOGIN_PI_VERSION = "1.5.1";
 
 /** Newest pi session file format Radian understands. Newer files are listed read-only. */
 export const MAX_SESSION_VERSION = 3;
@@ -187,6 +189,26 @@ export interface SessionTree {
   entries: TreeEntry[];
 }
 
+/** A provider pi can sign in to, as `pi auth login` sees it. */
+export interface LoginProvider {
+  id: string;
+  name: string;
+  /** "account" signs in with the provider (browser, device code); "apiKey" asks for a key. */
+  methods: ("account" | "apiKey")[];
+  /** Whether pi already has working credentials for it, and where they come from. */
+  configured: boolean;
+  source?: string;
+}
+
+/** How `pi auth login` signs in: "noBrowser" passes `--no-browser` (device code or copy-code). */
+export type LoginMethod = "account" | "noBrowser" | "apiKey";
+
+/** Output of the login terminal, pushed from main. */
+export type LoginTerminalEvent =
+  | { type: "data"; terminalId: string; data: string }
+  /** `exitCode` 0 means pi saved the credentials. */
+  | { type: "exit"; terminalId: string; exitCode: number | null };
+
 /** What Stop took back from pi's queue, also when the abort itself then failed. */
 export interface StopResult {
   queued: QueuedMessages;
@@ -249,6 +271,13 @@ export const IPC = {
   agentsSetThinkingLevel: "agents:set-thinking-level",
   agentsAnswerDialog: "agents:answer-dialog",
   agentsClose: "agents:close",
+  loginProviders: "login:providers",
+  loginStart: "login:start",
+  loginWrite: "login:write",
+  loginResize: "login:resize",
+  loginStop: "login:stop",
+  /** Main → renderer push carrying a LoginTerminalEvent. */
+  loginTerminal: "login:terminal",
   /** Main → renderer push carrying an AgentEventBatch. */
   agentsEvents: "agents:events",
 } as const;
@@ -256,6 +285,21 @@ export const IPC = {
 export interface RadianApi {
   pi: {
     status(): Promise<Result<PiStatus>>;
+  };
+  /**
+   * Signing in runs pi's own `pi auth login <provider>` in a terminal Radian shows: pi has no login over
+   * RPC and its login needs a real terminal. Radian never sees or stores the credentials.
+   */
+  login: {
+    providers(): Promise<Result<LoginProvider[]>>;
+    /** Starts `pi auth login <provider>` (with `--api-key` or `--no-browser` per method) in a pseudo-terminal. */
+    start(input: { provider: string; method: LoginMethod; cols: number; rows: number }): Promise<Result<{ terminalId: string }>>;
+    write(input: { terminalId: string; data: string }): Promise<Result<null>>;
+    resize(input: { terminalId: string; cols: number; rows: number }): Promise<Result<null>>;
+    /** Ends the login process if it is still running. */
+    stop(input: { terminalId: string }): Promise<Result<null>>;
+    /** Returns an unsubscribe function. */
+    onTerminal(callback: (event: LoginTerminalEvent) => void): () => void;
   };
   sessions: {
     list(): Promise<Result<SessionList>>;

@@ -1,11 +1,13 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import { isAbsolute } from "node:path";
 import type {
   AgentEventBatch,
   AgentSnapshot,
   AgentStatus,
+  LoginProvider,
   ModelChoices,
   SessionSummary,
   PromptImage,
@@ -26,6 +28,8 @@ import { UiBroker, type UiClock } from "./ui-broker";
 const BATCH_DELAY_MS = 16;
 const IDLE_TIMEOUT_MS = 10 * 60_000;
 const NAVIGATE_COMMAND = "radian-navigate";
+const PROVIDERS_COMMAND = "radian-providers";
+const REFRESH_MODELS_COMMAND = "radian-refresh-models";
 const BRIDGE_STATUS_KEY = "radian-bridge";
 
 interface AgentHostOptions {
@@ -54,7 +58,9 @@ interface Agent {
   /** Prompts sent that pi has not answered yet. */
   prompting: number;
   compacting?: boolean;
-  navigation?: { statusText?: string };
+  navigation?: boolean;
+  modelRefreshPending?: boolean;
+  modelRefresh?: Promise<void>;
   pendingBranch?: boolean;
   rpc: RpcClient;
   ui: UiBroker;
@@ -113,25 +119,15 @@ function requireNavigationIdle(agent: Agent): void {
   if (agent.ui.hasDialogs) throw new Error("Answer or dismiss the pending dialog before switching branches.");
 }
 
-function checkNavigationResult(statusText: string | undefined): void {
-  let result: { status?: unknown; message?: unknown } | null | undefined;
-  if (statusText !== undefined) {
-    try {
-      result = JSON.parse(statusText);
-    } catch {
-      throw new Error("The Radian bridge returned an invalid branch switching result.");
-    }
-  }
-  if (result?.status === "ok") return;
-  if (result?.status === "cancelled") throw new Error("Branch switching was cancelled.");
-  if (result?.status === "error" && typeof result.message === "string")
-    throw new Error(result.message);
-  throw new Error("The Radian bridge did not report a branch switching result.");
+function bridgeIdle(agent: Agent): boolean {
+  return agent.status === "idle" && !agent.closing && !agent.reloading && !agent.ui.hasDialogs && agent.commands === 0;
 }
 
 export class AgentHost {
   private readonly agents = new Map<string, Agent>();
   private readonly opening = new Map<string, Promise<AgentSnapshot>>();
+  private readonly providerQueries = new Set<RpcClient>();
+  private readonly bridgeReplies = new Map<string, { rpc: RpcClient; result?: Record<string, unknown> }>();
   private readonly clock: UiClock;
   private shuttingDown?: Promise<void>;
 
@@ -181,8 +177,10 @@ export class AgentHost {
     return this.command(agentId, async (rpc, agent) => {
       requireNoNavigation(agent);
       if (agent.stopping) throw new Error("pi is stopping. Send again once it has stopped.");
-      if (message === `/${NAVIGATE_COMMAND}` || message.startsWith(`/${NAVIGATE_COMMAND} `))
-        throw new Error("Use the session tree to switch branches.");
+      const [command] = message.split(/\s/, 1);
+      if (command === `/${NAVIGATE_COMMAND}`) throw new Error("Use the session tree to switch branches.");
+      if (command === `/${PROVIDERS_COMMAND}` || command === `/${REFRESH_MODELS_COMMAND}`)
+        throw new Error("This command is reserved for Radian.");
       const settles = agent.settles;
       // pi treats the turn as active while input hooks run, before it answers; compacting then would abort it.
       agent.prompting++;
@@ -279,8 +277,7 @@ export class AgentHost {
     return this.command(agentId, async (rpc, agent) => {
       requireNoNavigation(agent);
       requireNavigationIdle(agent);
-      const navigation: NonNullable<Agent["navigation"]> = {};
-      agent.navigation = navigation;
+      agent.navigation = true;
       try {
         const { leafId: previousLeafId, entries: before } = await readEntries(rpc);
         const target = before.find((entry) => entry.id === targetId);
@@ -292,15 +289,13 @@ export class AgentHost {
         if (state.isCompacting) throw new Error("Wait for compaction to finish before switching branches.");
         if (targetId === previousLeafId) return {};
 
-        await this.requireBridge(rpc);
+        if (!await this.hasBridge(rpc, NAVIGATE_COMMAND).catch(() => false))
+          throw new Error("Branch switching is unavailable because pi did not load the Radian bridge.");
         this.requireActive(agent, rpc);
         requireNavigationIdle(agent);
         const editor = editorContent(target);
-        navigation.statusText = undefined;
-        await rpc.request("prompt", {
-          message: `/${NAVIGATE_COMMAND} ${JSON.stringify({ targetId, summarize, instructions })}`,
-        }, { timeoutMs: false });
-        checkNavigationResult(navigation.statusText);
+        const result = await this.runBridge(rpc, NAVIGATE_COMMAND, { targetId, summarize, instructions });
+        if (result.status === "cancelled") throw new Error("Branch switching was cancelled.");
 
         // Pi only persists the leaf position by appending an entry, so idle reclamation could lose it.
         agent.pendingBranch = true;
@@ -316,19 +311,82 @@ export class AgentHost {
     });
   }
 
-  private async requireBridge(rpc: RpcClient): Promise<void> {
+  private async hasBridge(rpc: RpcClient, command: string): Promise<boolean> {
     type Command = { name: string; source: string; sourceInfo?: { path?: string } };
-    const unavailable = "Branch switching is unavailable because pi did not load the Radian bridge.";
-    let commands: Command[];
-    try {
-      ({ commands } = await rpc.request<{ commands: Command[] }>("get_commands"));
-    } catch (error) {
-      throw new Error(unavailable, { cause: error });
-    }
+    const { commands } = await rpc.request<{ commands: Command[] }>("get_commands");
     // Reloading extensions can change the available commands without restarting the child.
-    if (!commands?.some(({ name, source, sourceInfo }) =>
-      name === NAVIGATE_COMMAND && source === "extension" && sourceInfo?.path === this.options.bridgePath))
-      throw new Error(unavailable);
+    return !!commands?.some(({ name, source, sourceInfo }) =>
+      name === command && source === "extension" && sourceInfo?.path === this.options.bridgePath);
+  }
+
+  private async runBridge(rpc: RpcClient, command: string, input?: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const requestId = randomUUID();
+    const pending: { rpc: RpcClient; result?: Record<string, unknown> } = { rpc };
+    this.bridgeReplies.set(requestId, pending);
+    try {
+      const args = input ? JSON.stringify({ ...input, requestId }) : requestId;
+      await rpc.request("prompt", { message: `/${command} ${args}` }, { timeoutMs: command === NAVIGATE_COMMAND ? false : 30_000 });
+      const { result } = pending;
+      if (result?.status === "ok" || result?.status === "cancelled") return result;
+      if (result?.status === "error" && typeof result.message === "string") throw new Error(result.message);
+      throw new Error(`The Radian bridge did not report a result for ${command}.`);
+    } finally {
+      this.bridgeReplies.delete(requestId);
+    }
+  }
+
+  private receiveBridgeReply(rpc: RpcClient, statusText: unknown): void {
+    if (typeof statusText !== "string") return;
+    try {
+      const result = JSON.parse(statusText);
+      // A late reply after a timeout must never complete a different command.
+      const pending = this.bridgeReplies.get(result?.requestId);
+      if (pending?.rpc === rpc) pending.result = result;
+    } catch {
+      // The command will report a missing result when pi acknowledges it.
+    }
+  }
+
+  async providers(): Promise<LoginProvider[]> {
+    this.requireAvailable();
+    const query = async (rpc: RpcClient): Promise<LoginProvider[]> => {
+      if (!await this.hasBridge(rpc, PROVIDERS_COMMAND).catch(() => false))
+        throw new Error("Listing login providers is unavailable because pi did not load the Radian bridge.");
+      const { providers } = await this.runBridge(rpc, PROVIDERS_COMMAND);
+      if (!Array.isArray(providers)) throw new Error("The Radian bridge returned an invalid login provider list.");
+      return providers.map(({ id, name, methods, configured, source }) => ({ id, name, methods, configured, source }));
+    };
+    const idle = [...this.agents.values()].find((agent) => bridgeIdle(agent));
+    if (idle) return this.command(idle.id, query);
+    const refreshing = [...this.agents.values()].find((agent) => agent.modelRefresh);
+    if (refreshing) return this.command(refreshing.id, query);
+
+    const { path, env } = await this.options.loadRuntime();
+    this.requireAvailable();
+    const child = this.options.spawn(path, ["--mode", "rpc", "--no-session", "-e", this.options.bridgePath], { cwd: homedir(), env });
+    const rpc = new RpcClient(child, {
+      onEvent: () => {},
+      onExtensionUi: (request) => {
+        if (request.method === "setStatus" && request.statusKey === BRIDGE_STATUS_KEY)
+          this.receiveBridgeReply(rpc, request.statusText);
+      },
+      onExit: () => {},
+    });
+    this.providerQueries.add(rpc);
+    try {
+      return await query(rpc);
+    } finally {
+      await rpc.close();
+      this.providerQueries.delete(rpc);
+    }
+  }
+
+  refreshModels(): void {
+    for (const agent of this.agents.values()) {
+      if (agent.status === "exited" || agent.closing) continue;
+      agent.modelRefreshPending = true;
+      this.handlePendingWork(agent);
+    }
   }
 
   async dequeue(agentId: string): Promise<QueuedMessages> {
@@ -379,8 +437,10 @@ export class AgentHost {
   }
 
   closeAll(): Promise<void> {
-    this.shuttingDown ??= Promise.all(Array.from(this.agents.values(), (agent) =>
-      this.closeAgent(agent))).then(() => {});
+    this.shuttingDown ??= Promise.all([
+      ...Array.from(this.agents.values(), (agent) => this.closeAgent(agent)),
+      ...Array.from(this.providerQueries, (rpc) => rpc.close()),
+    ]).then(() => {});
     return this.shuttingDown;
   }
 
@@ -405,7 +465,7 @@ export class AgentHost {
       rpc,
       ui: new UiBroker(this.clock, (event) => this.enqueue(agent, event), () => {
         this.scheduleIdleClose(agent);
-        this.handlePendingReload(agent);
+        this.handlePendingWork(agent);
       }),
       status: "starting",
       stateRequests: 0,
@@ -422,7 +482,7 @@ export class AgentHost {
       const snapshot = await this.snapshot(agent);
       this.setStatus(agent, snapshot.status);
       this.flush(agent);
-      this.handlePendingReload(agent);
+      this.handlePendingWork(agent);
       return snapshot;
     } catch (error) {
       await this.closeAgent(agent);
@@ -452,8 +512,7 @@ export class AgentHost {
         const agent = currentAgent();
         if (!agent || agent.closing || agent.status === "exited") return;
         if (request.method === "setStatus" && request.statusKey === BRIDGE_STATUS_KEY) {
-          if (agent.navigation && typeof request.statusText === "string")
-            agent.navigation.statusText = request.statusText;
+          this.receiveBridgeReply(rpc, request.statusText);
           return;
         }
         agent.ui.receive(request, rpc);
@@ -486,6 +545,7 @@ export class AgentHost {
 
   private async command<T>(agentId: string, run: (rpc: RpcClient, agent: Agent) => Promise<T>): Promise<T> {
     const agent = this.findAgent(agentId);
+    while (agent.modelRefresh) await agent.modelRefresh;
     this.requireActive(agent);
     if (agent.reloading) throw new Error("The pi agent is reloading. Try again shortly.");
     agent.commands++;
@@ -496,7 +556,7 @@ export class AgentHost {
       agent.commands--;
       // Idle time counts from when pi finished the command, not when it was sent.
       if (this.agents.get(agent.id) === agent) this.touch(agent);
-      this.handlePendingReload(agent);
+      this.handlePendingWork(agent);
     }
   }
 
@@ -542,7 +602,7 @@ export class AgentHost {
       if (sessionFile) {
         agent.monitor = new SessionMonitor(sessionFile, rpc, () => {
           agent.reloadPending ??= "detected";
-          this.handlePendingReload(agent);
+          this.handlePendingWork(agent);
         }, this.clock, this.options.watchSessionDirectory);
       }
     }
@@ -558,7 +618,7 @@ export class AgentHost {
     if (event.type === "agent_start" || event.type === "agent_settled") {
       agent.isStreaming = event.type === "agent_start";
       if (agent.status !== "starting") this.setStatus(agent, agent.isStreaming ? "running" : "idle");
-      this.handlePendingReload(agent);
+      this.handlePendingWork(agent);
     }
 
     if (event.type === "agent_settled" || event.type === "session_info_changed" ||
@@ -576,6 +636,21 @@ export class AgentHost {
     agent.monitor?.dispose();
     agent.monitor = undefined;
     agent.reloadPending = undefined;
+  }
+
+  private handlePendingWork(agent: Agent): void {
+    this.handlePendingReload(agent);
+    if (!agent.modelRefreshPending || agent.modelRefresh || !bridgeIdle(agent)) return;
+    // Refresh rebuilds provider instances before restoring their catalogs. Keep this between turns.
+    agent.modelRefreshPending = false;
+    agent.modelRefresh = this.command(agent.id, async (rpc) => {
+      if (await this.hasBridge(rpc, REFRESH_MODELS_COMMAND)) await this.runBridge(rpc, REFRESH_MODELS_COMMAND);
+    }).catch((error) => {
+      if (!agent.closing) console.warn("[agents] could not refresh pi models after login:", error);
+    }).finally(() => {
+      agent.modelRefresh = undefined;
+      this.handlePendingWork(agent);
+    });
   }
 
   private handlePendingReload(agent: Agent): void {
@@ -620,7 +695,7 @@ export class AgentHost {
       }
     } finally {
       agent.reloading = undefined;
-      this.handlePendingReload(agent);
+      this.handlePendingWork(agent);
     }
   }
 

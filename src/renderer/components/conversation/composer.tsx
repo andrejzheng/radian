@@ -8,9 +8,12 @@ import {
   DropdownMenuGroup,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
+  DropdownMenuItem,
   DropdownMenuRadioItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useLogin } from "@/stores/login";
 import { useAgents, type Attachment } from "@/stores/agents";
 import { PROMPT_IMAGE_TYPES, type UiWidget } from "../../../shared/contracts";
 import { Attachments } from "./attachments";
@@ -57,6 +60,8 @@ function ModelPicker({ view }: { view: AgentView }) {
             </DropdownMenuGroup>
           ))}
         </DropdownMenuRadioGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onClick={() => useLogin.getState().setOpen(true)}>Sign in to a provider…</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );

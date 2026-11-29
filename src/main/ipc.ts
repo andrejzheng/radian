@@ -2,6 +2,8 @@ import { dialog, ipcMain, type BrowserWindow } from "electron";
 import { IPC, type Result, type SessionList } from "../shared/contracts";
 import { agentInput } from "./agent-input";
 import type { AgentHost } from "./agents/host";
+import { loginInput } from "./login/login-input";
+import type { LoginTerminals } from "./login/login-terminals";
 import { locatePi } from "./pi/locator";
 
 export function isTrustedSender(
@@ -19,6 +21,7 @@ export function registerIpcHandlers(
   getWindow: () => BrowserWindow | undefined,
   listSessions: () => Promise<SessionList>,
   agents: AgentHost,
+  login: LoginTerminals,
 ): void {
   function handle(channel: string, fn: (input: unknown, window: BrowserWindow) => Promise<unknown>): void {
     ipcMain.handle(channel, async (event, ...args: unknown[]): Promise<Result<unknown>> => {
@@ -42,6 +45,26 @@ export function registerIpcHandlers(
   }
 
   handle(IPC.piStatus, locatePi);
+  handle(IPC.loginProviders, async (input) => {
+    loginInput.providers(input);
+    await login.requireSupported();
+    return agents.providers();
+  });
+  handle(IPC.loginStart, (input, window) => login.start(window.webContents, loginInput.start(input)));
+  handle(IPC.loginWrite, async (input, window) => {
+    const { terminalId, data } = loginInput.write(input);
+    login.write(window.webContents, terminalId, data);
+    return null;
+  });
+  handle(IPC.loginResize, async (input, window) => {
+    const { terminalId, cols, rows } = loginInput.resize(input);
+    login.resize(window.webContents, terminalId, cols, rows);
+    return null;
+  });
+  handle(IPC.loginStop, async (input, window) => {
+    await login.stop(window.webContents, loginInput.stop(input).terminalId);
+    return null;
+  });
   handle(IPC.sessionsList, listSessions);
   handle(IPC.agentsOpen, (input) => agents.open(agentInput.open(input).file));
   handle(IPC.agentsCreate, (input) => agents.create(agentInput.create(input).cwd));

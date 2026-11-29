@@ -194,6 +194,21 @@ await check("bridge navigate to first user message", async () => {
   const { leafId } = ok(await request("get_entries"));
   return { disposition: r.disposition, messagesAfter: messages.length, leafIsParent: leafId === firstUser.parentId };
 });
+await check("bridge lists login providers", async () => {
+  events.length = 0;
+  const { commands } = ok(await request("get_commands"));
+  if (!commands.some((c) => c.name === "radian-providers" && c.source === "extension" && c.sourceInfo?.path === bridge))
+    throw new Error("provider bridge command missing");
+  const requestId = "probe-providers";
+  const { disposition } = ok(await request("prompt", { message: `/radian-providers ${requestId}` }));
+  const status = await until((e) => e.type === "extension_ui_request" && e.method === "setStatus" && e.statusKey === "radian-bridge" && e.statusText);
+  const result = JSON.parse(status.statusText);
+  if (result.status === "error") throw new Error(result.message);
+  // The mock's model configuration is not an interactive login method.
+  if (disposition !== "handled" || result.requestId !== requestId || result.status !== "ok" || !Array.isArray(result.providers))
+    throw new Error("invalid provider bridge result");
+  return { count: result.providers.length };
+});
 await check("extension dialog round trip", async () => {
   events.length = 0;
   const pendingPrompt = request("prompt", { message: "/probe-confirm" });

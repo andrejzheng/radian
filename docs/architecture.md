@@ -150,7 +150,11 @@ pi --mode rpc（用户安装的 pi）
 
 ## 待确认
 
-- **登录**：RPC 模式下 TUI 内置命令不可用，`/login` 这类订阅登录流程可能没法在 GUI 里完成，要查 pi 的认证文档。
+- ~~**登录**~~：已定。pi 的 RPC 没有登录命令，公开入口只有 `pi auth login <服务商> [--api-key | --no-browser]`（pi 1.5.1 起才有），而且它要求真实终端。Radian 用 node-pty 开一个伪终端运行这个官方命令，界面用 xterm.js 显示：浏览器登录、不用浏览器的设备码/复制码登录（"Sign in with a code instead"）、粘贴 API key。pi 低于 1.5.1 时对话照常可用，只有登录提示需要升级 pi 或改用 TUI 的 `/login`。
+  - 和 `/login` 的差别：`pi auth login` 不加载扩展，所以由扩展提供登录的服务商不列出（仍可手动输入 id）；登录 Radius 时它会不经询问改写全局 mcp.json 里的 Radius MCP 配置，界面在 Radius 一行注明。pi 退出码为 0 只说明凭据已保存，模型目录刷新失败时它只在终端里提示，所以界面只说"已保存登录"，终端输出在结束后保留。
+  - 服务商列表由桥接扩展的内部命令 `radian-providers` 提供（只用扩展的公开接口：`modelRegistry.getAll/getProvider/getProviderAuthStatus`）；没有打开的会话时，临时起一个 `pi --mode rpc --no-session` 查询后关闭。
+  - 界面只能启动 `pi auth login`，不能运行任意命令；服务商 id、方式、终端尺寸和输入都在主进程严格校验。凭据由 pi 写入它自己的 auth.json，Radian 不读不存。
+  - 入口：模型选择菜单底部"Sign in to a provider…"、右侧面板 Environment 下的"Sign in…"。node-pty 以后也给第三阶段的内置终端用。
 - ~~**最低支持的 pi 版本**~~：已定为 1.0.0。`pnpm probe:pi <pi 的 dist/cli.js>`（scripts/probe-pi.mjs）用本地模拟模型、临时配置目录，把 Radian 用到的 RPC 功能逐项跑一遍：启动、模型列表、运行和事件、图片、工具调用、插话/追加/清空队列/中止、用量统计、`get_entries`、桥接扩展加载和切换分支、扩展对话框、压缩。1.0.0 和 1.7.0 全部通过；1.0.0 的 `agent_settled` 没有 `aborted` 字段（1.1.0 才加），Radian 不依赖它。1.0.0 之前的版本没有测。pi 发新版时重跑一次。
 - **会话很多时的索引性能**：先做全量扫描，慢了再加缓存。
 

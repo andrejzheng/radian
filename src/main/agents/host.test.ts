@@ -2,7 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { appendFile, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -183,6 +183,81 @@ describe("AgentHost", () => {
     expect(reopened.agentId).toBe(snapshot.agentId);
     expect(reopened.messages.at(-1)).toMatchObject({ content: "New history" });
     expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it("lists login providers through an idle agent without forwarding bridge statuses", async () => {
+    const { start, events } = setup();
+    await host.create(cwd);
+    await expect(host.providers()).resolves.toEqual([
+      { id: "fake", name: "Fake Models", methods: ["account", "apiKey"], configured: false },
+    ]);
+    expect(start).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(16);
+    expect(events().map(({ type }) => type)).toContain("test_prompt");
+    expect(events().map(({ type }) => type)).not.toContain("host_ui_status");
+  });
+
+  it("uses and closes a no-session process when no agents are open", async () => {
+    const { env, start } = setup();
+    await expect(host.providers()).resolves.toEqual([expect.objectContaining({ id: "fake" })]);
+    expect(start).toHaveBeenCalledExactlyOnceWith(
+      process.execPath, ["--mode", "rpc", "--no-session", "-e", bridgePath], { cwd: homedir(), env },
+    );
+    expect(children[0].exitCode).toBe(0);
+  });
+
+  it.each(["--no-bridge", "--bridge-template"])("refuses to send a provider prompt with %s", async (flag) => {
+    const { events } = setup({ flags: [flag] });
+    await host.create(cwd);
+    await expect(host.providers()).rejects.toThrow("pi did not load the Radian bridge");
+    await vi.advanceTimersByTimeAsync(16);
+    expect(events().map(({ type }) => type)).not.toContain("test_prompt");
+  });
+
+  it("reports an older pi's provider registry error and closes the temporary process", async () => {
+    setup({ flags: ["--old-provider-registry"] });
+    await expect(host.providers()).rejects.toThrow("does not expose the login provider registry");
+    expect(children[0].exitCode).toBe(0);
+  });
+
+  it("refreshes an idle agent immediately and a running agent after its turn settles", async () => {
+    const { events, start } = setup();
+    const { agentId: idle } = await host.create(cwd);
+    const { agentId: running } = await host.create(cwd);
+    await host.prompt(running, "hold");
+    host.refreshModels();
+    expect((await host.models(idle)).models.map(({ id }) => id)).toEqual(["one", "signed-in"]);
+    expect((await host.models(running)).models.map(({ id }) => id)).toEqual(["one"]);
+    await host.abort(running);
+    expect((await host.models(running)).models.map(({ id }) => id)).toEqual(["one", "signed-in"]);
+    await vi.advanceTimersByTimeAsync(16);
+    expect(events().filter(({ type }) => (type as string) === "test_models_refreshed")).toHaveLength(2);
+    expect(start).toHaveBeenCalledTimes(2);
+  });
+
+  it("skips a missing refresh bridge", async () => {
+    const { events } = setup({ flags: ["--no-bridge"] });
+    const { agentId } = await host.create(cwd);
+    host.refreshModels();
+    expect((await host.models(agentId)).models).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(16);
+    expect(events().map(({ type }) => type)).not.toContain("test_prompt");
+  });
+
+  it("logs and ignores an older pi's missing refresh method", async () => {
+    setup({ flags: ["--no-refresh-registry"] });
+    const { agentId } = await host.create(cwd);
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      host.refreshModels();
+      expect((await host.models(agentId)).models).toHaveLength(1);
+      expect(warning).toHaveBeenCalledExactlyOnceWith(
+        "[agents] could not refresh pi models after login:",
+        expect.objectContaining({ message: "This version of pi does not support refreshing the model registry." }),
+      );
+    } finally {
+      warning.mockRestore();
+    }
   });
 
   it("watches a new session's directory even when its reserved path does not exist yet", async () => {
