@@ -1,7 +1,10 @@
 import type { AgentMessage, PiEvent, PiModel } from "./pi";
 
-/** Oldest pi release whose RPC protocol Radian was written against. */
-export const MIN_PI_VERSION = "1.5.2";
+/**
+ * Oldest pi release Radian supports. Checked with `pnpm probe:pi` (scripts/probe-pi.mjs), which runs
+ * every RPC feature Radian uses against a given pi; 1.0.0 passes all of them.
+ */
+export const MIN_PI_VERSION = "1.0.0";
 
 /** Newest pi session file format Radian understands. Newer files are listed read-only. */
 export const MAX_SESSION_VERSION = 3;

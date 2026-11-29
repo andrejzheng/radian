@@ -11,6 +11,7 @@
     "make": "electron-forge make",
     "typecheck": "tsc -p tsconfig.main.json && tsc -p tsconfig.preload.json && tsc -p tsconfig.renderer.json && tsc -p tsconfig.shared.json",
     "test": "vitest run",
+    "probe:pi": "node scripts/probe-pi.mjs",
     "check": "pnpm typecheck && pnpm test && pnpm package"
   },
   "dependencies": {

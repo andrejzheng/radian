@@ -1,6 +1,6 @@
 # Radian 架构
 
-本文记录 Radian 当前的架构和已定决策。对应的 pi 版本是 1.5.2（`@earendil-works/pi-coding-agent`），协议细节以所装 pi 版本附带的文档为准。
+本文记录 Radian 当前的架构和已定决策。最低支持 pi 1.0.0（`@earendil-works/pi-coding-agent`），按 1.7.0 的文档编写；协议细节以所装 pi 版本附带的文档为准。
 
 ## 定位
 
@@ -150,13 +150,13 @@ pi --mode rpc（用户安装的 pi）
 ## 待确认
 
 - **登录**：RPC 模式下 TUI 内置命令不可用，`/login` 这类订阅登录流程可能没法在 GUI 里完成，要查 pi 的认证文档。
-- **最低支持的 pi 版本**：要在第一阶段定下来。
+- ~~**最低支持的 pi 版本**~~：已定为 1.0.0。`pnpm probe:pi <pi 的 dist/cli.js>`（scripts/probe-pi.mjs）用本地模拟模型、临时配置目录，把 Radian 用到的 RPC 功能逐项跑一遍：启动、模型列表、运行和事件、图片、工具调用、插话/追加/清空队列/中止、用量统计、`get_entries`、桥接扩展加载和切换分支、扩展对话框、压缩。1.0.0 和 1.7.0 全部通过；1.0.0 的 `agent_settled` 没有 `aborted` 字段（1.1.0 才加），Radian 不依赖它。1.0.0 之前的版本没有测。pi 发新版时重跑一次。
 - **会话很多时的索引性能**：先做全量扫描，慢了再加缓存。
 
 ## 参考
 
-- [RPC 模式](https://unpkg.com/@earendil-works/pi-coding-agent@1.5.2/docs/rpc.md)
-- [RPC 命令](https://unpkg.com/@earendil-works/pi-coding-agent@1.5.2/docs/rpc-commands.md)
-- [RPC 扩展 UI](https://unpkg.com/@earendil-works/pi-coding-agent@1.5.2/docs/rpc-extension-ui.md)
-- [事件流](https://unpkg.com/@earendil-works/pi-coding-agent@1.5.2/docs/json.md)
-- [会话文件格式](https://unpkg.com/@earendil-works/pi-coding-agent@1.5.2/docs/session-format.md)
+- [RPC 模式](https://unpkg.com/@earendil-works/pi-coding-agent@1.7.0/docs/rpc.md)
+- [RPC 命令](https://unpkg.com/@earendil-works/pi-coding-agent@1.7.0/docs/rpc-commands.md)
+- [RPC 扩展 UI](https://unpkg.com/@earendil-works/pi-coding-agent@1.7.0/docs/rpc-extension-ui.md)
+- [事件流](https://unpkg.com/@earendil-works/pi-coding-agent@1.7.0/docs/json.md)
+- [会话文件格式](https://unpkg.com/@earendil-works/pi-coding-agent@1.7.0/docs/session-format.md)
