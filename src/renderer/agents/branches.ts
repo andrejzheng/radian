@@ -98,3 +98,95 @@ export function userBranches(tree: SessionTree, messages: AgentMessage[]): Map<n
   }
   return result;
 }
+
+/** A place a user turn can be continued from: the end of one path through its replies. */
+export interface TurnEnd {
+  /** The entry to navigate to. */
+  id: string;
+  /** The reply (or branch summary) on the way to it. */
+  label?: string;
+  kind: "reply" | "summary";
+  onPath: boolean;
+}
+
+/** One user turn in the session tree overview. */
+export interface TurnNode {
+  /** The user message entry; targeting it re-edits the message. */
+  id: string;
+  preview: string;
+  hasImages: boolean;
+  timestamp: string;
+  /**
+   * Where the turn can be continued from, oldest first: one per path through its replies that no later
+   * user message follows (a retried reply, or a branch summary left behind by a switch).
+   */
+  ends: TurnEnd[];
+  /** The end on the active branch, else the latest. */
+  continueAt?: TurnEnd;
+  /** On the active branch. */
+  onPath: boolean;
+  /** The active branch currently ends in this turn. */
+  current: boolean;
+  /** Messages sent after this turn, oldest first; more than one means the session branched here. */
+  children: TurnNode[];
+}
+
+/** The session as a tree of user turns, for the overview. Entries before the first message are left out. */
+export function turnTree(tree: SessionTree): TurnNode[] {
+  const byId = new Map(tree.entries.map((entry) => [entry.id, entry]));
+  // The user turn each entry belongs to: a user message starts its own turn.
+  const turnOf = new Map<string, string | null>();
+  const hasChildInTurn = new Set<string>();
+  for (const entry of tree.entries) {
+    const parent = entry.parentId === null ? undefined : byId.get(entry.parentId);
+    const above = parent ? (turnOf.get(parent.id) ?? null) : null;
+    turnOf.set(entry.id, isTurnStart(entry) ? entry.id : above);
+    if (parent && !isTurnStart(entry)) hasChildInTurn.add(parent.id);
+  }
+  const onPath = new Set<string>();
+  for (let id = tree.leafId; id !== null; ) {
+    const entry = byId.get(id);
+    if (!entry) break;
+    onPath.add(id);
+    id = entry.parentId;
+  }
+  const currentTurn = tree.leafId === null ? null : (turnOf.get(tree.leafId) ?? null);
+
+  /** The nearest reply or branch summary from `id` back to its turn's user message. */
+  function labelOf(id: string): Pick<TurnEnd, "label" | "kind"> {
+    for (let entry = byId.get(id); entry && !isTurnStart(entry); entry = entry.parentId ? byId.get(entry.parentId) : undefined) {
+      if (entry.kind === "branchSummary") return { label: entry.preview, kind: "summary" };
+      if (entry.kind === "assistant" && entry.preview) return { label: entry.preview, kind: "reply" };
+    }
+    return { kind: "reply" };
+  }
+
+  const nodes = new Map<string, TurnNode>();
+  const roots: TurnNode[] = [];
+  for (const entry of tree.entries) {
+    if (isTurnStart(entry)) {
+      const node: TurnNode = {
+        id: entry.id,
+        preview: entry.preview ?? "",
+        hasImages: !!entry.hasImages,
+        timestamp: entry.timestamp,
+        ends: [],
+        onPath: onPath.has(entry.id),
+        current: currentTurn === entry.id,
+        children: [],
+      };
+      nodes.set(entry.id, node);
+      const parent = entry.parentId === null ? undefined : byId.get(entry.parentId);
+      const above = parent ? (turnOf.get(parent.id) ?? null) : null;
+      (above === null ? roots : (nodes.get(above)?.children ?? roots)).push(node);
+      continue;
+    }
+    const turn = turnOf.get(entry.id);
+    const node = turn ? nodes.get(turn) : undefined;
+    // An entry with more of its turn after it is not an end; the active leaf always is.
+    if (!node || entry.kind === "custom" || (hasChildInTurn.has(entry.id) && entry.id !== tree.leafId)) continue;
+    node.ends.push({ id: entry.id, ...labelOf(entry.id), onPath: onPath.has(entry.id) });
+  }
+  for (const node of nodes.values()) node.continueAt = node.ends.find((end) => end.onPath) ?? node.ends.at(-1);
+  return roots;
+}

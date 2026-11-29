@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SessionTree, TreeEntry } from "../../shared/contracts";
 import type { AgentMessage } from "../../shared/pi";
-import { userBranches } from "./branches";
+import { turnTree, userBranches } from "./branches";
 
 const e = (id: string, parentId: string | null, kind: TreeEntry["kind"], preview?: string): TreeEntry =>
   ({ id, parentId, kind, timestamp: "2026-01-01T00:00:00Z", ...(preview && { preview }) });
@@ -50,5 +50,47 @@ describe("userBranches", () => {
 
   it("handles an empty session", () => {
     expect(userBranches({ leafId: null, entries: [] }, []).size).toBe(0);
+  });
+});
+
+describe("turnTree", () => {
+  const withReplies = entries.map((x) => (x.kind === "assistant" ? { ...x, preview: `reply ${x.id}` } : x));
+
+  it("nests user turns where the session branched and marks the active branch", () => {
+    const [root] = turnTree({ leafId: "a2b", entries: withReplies });
+    expect(root).toMatchObject({ id: "u1", onPath: true, current: false });
+    expect(root.children.map((c) => [c.id, c.onPath, c.current])).toEqual([
+      ["u2", false, false],
+      ["u2b", true, true],
+      ["u2c", false, false],
+    ]);
+    expect(root.children[1].children.map((c) => c.id)).toEqual(["u3b"]);
+    expect(root.children[1].children[0].onPath).toBe(false);
+    expect(root.children[1].children[0].ends).toEqual([]);
+  });
+
+  it("lists every place a turn can continue from, each labeled by its own reply", () => {
+    // u1 was answered twice (a1, and a1x after a retry); u2c followed a1x and ends at "m".
+    const [root] = turnTree({ leafId: "a2", entries: withReplies });
+    // Only user messages follow a1 and a1x, so each is a place to continue (and start another version).
+    expect(root.ends).toEqual([
+      { id: "a1", label: "reply a1", kind: "reply", onPath: true },
+      { id: "a1x", label: "reply a1x", kind: "reply", onPath: false },
+    ]);
+    expect(root.continueAt?.id).toBe("a1");
+    expect(root.children[2].ends).toEqual([{ id: "m", label: undefined, kind: "reply", onPath: false }]);
+  });
+
+  it("keeps a branch that holds only a summary reachable, and prefers the active branch's end", () => {
+    const summary: TreeEntry = { ...e("s", "a2", "branchSummary"), preview: "left branch summary" };
+    const [root] = turnTree({ leafId: "a2", entries: [...withReplies, summary] });
+    const u2 = root.children[0];
+    expect(u2.ends).toEqual([
+      { id: "a2", label: "reply a2", kind: "reply", onPath: true },
+      { id: "s", label: "left branch summary", kind: "summary", onPath: false },
+    ]);
+    expect(u2.continueAt?.id).toBe("a2");
+    // Once pi has moved on to the summary, the reply alone is no longer a place to stop.
+    expect(turnTree({ leafId: "s", entries: [...withReplies, summary] })[0].children[0].ends.map((x) => x.id)).toEqual(["s"]);
   });
 });

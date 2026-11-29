@@ -55,8 +55,13 @@ interface AgentsState {
   dequeue(agentId: string): Promise<void>;
   loadStats(agentId: string): Promise<void>;
   loadTree(agentId: string): Promise<void>;
-  /** Moves the active branch. A user message comes back into the draft for editing. */
-  navigate(agentId: string, targetId: string): Promise<void>;
+  /**
+   * Moves the active branch. A user message comes back into the draft for editing. With `summarize`,
+   * pi first summarizes the branch being left (a model call). Resolves to whether it moved.
+   */
+  navigate(agentId: string, targetId: string, options?: { summarize?: boolean; instructions?: string }): Promise<boolean>;
+  /** Agents whose branch is being switched, which can take a while with a summary. */
+  navigating: Record<string, boolean>;
   /** Leaves an edit unsent and returns to the branch the user was on. */
   cancelEdit(agentId: string): Promise<void>;
   compact(agentId: string, instructions?: string): Promise<boolean>;
@@ -177,6 +182,7 @@ export const useAgents = create<AgentsState>((set, get) => {
     stats: {},
     trees: {},
     editing: {},
+    navigating: {},
 
     async open(file) {
       const ticket = ++selection;
@@ -304,11 +310,14 @@ export const useAgents = create<AgentsState>((set, get) => {
       if (result?.ok) set((s) => ({ trees: { ...s.trees, [agentId]: { tree: result.data, revision } } }));
     },
 
-    async navigate(agentId, targetId) {
+    async navigate(agentId, targetId, options) {
       const from = get().trees[agentId]?.tree.leafId ?? undefined;
       const wasEditing = get().editing[agentId];
-      const moved = await command(agentId, () => window.radian.agents.navigate({ agentId, targetId }));
-      if (!moved) return;
+      set((s) => ({ navigating: { ...s.navigating, [agentId]: true } }));
+      const moved = await command(agentId, () =>
+        window.radian.agents.navigate({ agentId, targetId, ...options }),
+      ).finally(() => set((s) => ({ navigating: { ...s.navigating, [agentId]: false } })));
+      if (!moved) return false;
       if (moved.editorText !== undefined) {
         // Like the pi terminal app: the message comes back into the composer, ahead of any draft.
         const draft = get().drafts[agentId] ?? "";
@@ -329,6 +338,7 @@ export const useAgents = create<AgentsState>((set, get) => {
       } else {
         set((s) => ({ editing: { ...s.editing, [agentId]: undefined } }));
       }
+      return true;
     },
 
     async cancelEdit(agentId) {

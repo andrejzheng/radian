@@ -1,5 +1,6 @@
 import { IconAlertTriangle, IconLayoutSidebar, IconLayoutSidebarRight, IconLoader2 } from "@tabler/icons-react";
 import { Composer } from "@/components/conversation/composer";
+import { SessionTree } from "@/components/conversation/session-tree";
 import { NoticeLine, Transcript } from "@/components/conversation/transcript";
 import { Button } from "@/components/ui/button";
 import { useActiveAgent, useAgents } from "@/stores/agents";
@@ -32,6 +33,7 @@ function Header() {
           </span>
         )}
       </div>
+      {view && view.status !== "exited" && <SessionTree view={view} />}
       <Button variant="ghost" size="icon-sm" aria-label="Toggle inspector" onClick={toggleInspector}>
         <IconLayoutSidebarRight />
       </Button>
