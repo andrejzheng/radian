@@ -125,6 +125,24 @@ function handle(command) {
       addEntry("thinking_level_change", { thinkingLevel });
       write({ type: "thinking_level_changed", level: thinkingLevel }, response(command));
       break;
+    case "get_session_stats":
+      write(response(command, {
+        sessionFile, sessionId: "fake-session", userMessages: 1, assistantMessages: 2, toolCalls: 3, toolResults: 3,
+        totalMessages: 6, tokens: { input: 100, output: 20, cacheRead: 50, cacheWrite: 5, total: 175 }, cost: 0.25,
+        contextUsage: { tokens: null, contextWindow: 4096, percent: null },
+      }));
+      break;
+    case "compact": {
+      const result = { summary: command.customInstructions ?? "summary", firstKeptEntryId: "x", tokensBefore: 3000, estimatedTokensAfter: 400 };
+      write({ type: "compaction_start", reason: "manual" });
+      const finish = () => write(
+        { type: "compaction_end", reason: "manual", result, aborted: false, willRetry: false },
+        response(command, result),
+      );
+      if (args.includes("--slow-compact")) setTimeout(finish, 300);
+      else finish();
+      break;
+    }
     case "clear_queue": {
       const cleared = { steering: [...queue.steering], followUp: [...queue.followUp] };
       queue.steering = [];
@@ -194,6 +212,9 @@ function prompt(command) {
       ...requests.map((request) => ({ type: "extension_ui_request", ...request })),
       response(command, { disposition: "handled" }),
     );
+  } else if (command.message === "slow-hook") {
+    // An input hook still running: pi has not answered yet.
+    setTimeout(() => write(response(command, { disposition: "handled" })), 300);
   } else if (command.message === "settle") {
     isStreaming = false;
     write({ type: "agent_settled", aborted: false }, response(command, { disposition: "handled" }));

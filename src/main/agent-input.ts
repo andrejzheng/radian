@@ -62,6 +62,13 @@ export const agentInput = {
   agent: (input: unknown) => readStrings(input, "agentId"),
   setModel: (input: unknown) => readStrings(input, "agentId", "provider", "modelId"),
   setThinkingLevel: (input: unknown) => readStrings(input, "agentId", "level"),
+  compact(input: unknown): { agentId: string; instructions?: string } {
+    const record = readObject(input, ["agentId", "instructions"]);
+    const { instructions } = record;
+    if (instructions !== undefined && typeof instructions !== "string")
+      throw new Error('"instructions" must be a string');
+    return { agentId: readString(record, "agentId"), ...(instructions?.trim() ? { instructions } : {}) };
+  },
   answerDialog(input: unknown): Parameters<RadianApi["agents"]["answerDialog"]>[0] {
     const record = readObject(input, ["agentId", "dialogId", "answer"]);
     return {

@@ -77,4 +77,10 @@ describe("agent IPC input", () => {
     expect(() => agentInput.prompt({ agentId: "a", message: "x", images: Array(11).fill(image) })).toThrow("at most 10");
     expect(() => agentInput.prompt({ agentId: "a", message: "x", images: [{ ...image, data: "A".repeat(20 * 1024 * 1024 + 4) }] })).toThrow("too large");
   });
+  it("accepts optional compaction instructions and drops blank ones", () => {
+    expect(agentInput.compact({ agentId: "a" })).toEqual({ agentId: "a" });
+    expect(agentInput.compact({ agentId: "a", instructions: "  " })).toEqual({ agentId: "a" });
+    expect(agentInput.compact({ agentId: "a", instructions: "focus" })).toEqual({ agentId: "a", instructions: "focus" });
+    expect(() => agentInput.compact({ agentId: "a", instructions: 1 })).toThrow('"instructions"');
+  });
 });

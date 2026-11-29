@@ -9,7 +9,9 @@ import type {
   ModelChoices,
   SessionSummary,
   PromptImage,
+  CompactResult,
   QueuedMessages,
+  SessionStats,
   StopResult,
   UiAnswer,
 } from "../../shared/contracts";
@@ -43,6 +45,8 @@ interface Agent {
   settles: number;
   /** True while Stop is clearing the queue and aborting; new messages are refused meanwhile. */
   stopping?: boolean;
+  /** Prompts sent that pi has not answered yet. */
+  prompting: number;
   rpc: RpcClient;
   ui: UiBroker;
   status: AgentStatus;
@@ -73,6 +77,15 @@ async function requireDirectory(cwd: string): Promise<void> {
 function publicModel({ id, name, provider, reasoning, contextWindow, input }: PiModel): PiModel {
   // Configured models may contain provider headers that the renderer does not need.
   return { id, name, provider, reasoning, contextWindow, input: Array.isArray(input) ? input : ["text"] };
+}
+
+interface PiSessionStats {
+  userMessages?: number;
+  assistantMessages?: number;
+  toolCalls?: number;
+  tokens?: SessionStats["tokens"];
+  cost?: number;
+  contextUsage?: { tokens?: number | null; contextWindow?: number; percent?: number | null };
 }
 
 async function clearQueue(rpc: RpcClient): Promise<QueuedMessages> {
@@ -132,13 +145,20 @@ export class AgentHost {
     return this.command(agentId, async (rpc, agent) => {
       if (agent.stopping) throw new Error("pi is stopping. Send again once it has stopped.");
       const settles = agent.settles;
-      const result = await rpc.request<{ disposition: "started" | "queued" | "handled" }>(
-        // An extension command (`/name`) answers only once its handler returns, which can mean
-        // waiting for the user to answer one of its dialogs. Process exit still rejects it.
-        "prompt",
-        { message, streamingBehavior, images: images?.map((image) => ({ type: "image", ...image })) },
-        { timeoutMs: false },
-      );
+      // pi treats the turn as active while input hooks run, before it answers; compacting then would abort it.
+      agent.prompting++;
+      let result: { disposition: "started" | "queued" | "handled" };
+      try {
+        result = await rpc.request<{ disposition: "started" | "queued" | "handled" }>(
+          // An extension command (`/name`) answers only once its handler returns, which can mean
+          // waiting for the user to answer one of its dialogs. Process exit still rejects it.
+          "prompt",
+          { message, streamingBehavior, images: images?.map((image) => ({ type: "image", ...image })) },
+          { timeoutMs: false },
+        );
+      } finally {
+        agent.prompting--;
+      }
       // pi answers before agent_start; treat the turn as running now so nothing reloads pi under it,
       // unless the whole run already settled before the response arrived.
       if (result.disposition === "started" && agent.status === "idle" && agent.settles === settles) {
@@ -170,6 +190,35 @@ export class AgentHost {
         agent.ui.cancelNew = false;
         agent.stopping = false;
       }
+    });
+  }
+
+  async stats(agentId: string): Promise<SessionStats> {
+    return this.command(agentId, async (rpc) => {
+      const data = await rpc.request<PiSessionStats>("get_session_stats");
+      const usage = data.contextUsage;
+      return {
+        userMessages: data.userMessages ?? 0,
+        assistantMessages: data.assistantMessages ?? 0,
+        toolCalls: data.toolCalls ?? 0,
+        tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, ...data.tokens },
+        cost: data.cost ?? 0,
+        ...(usage?.contextWindow
+          ? { context: { tokens: usage.tokens ?? null, window: usage.contextWindow, percent: usage.percent ?? null } }
+          : {}),
+      };
+    });
+  }
+
+  async compact(agentId: string, instructions?: string): Promise<CompactResult> {
+    return this.command(agentId, async (rpc, agent) => {
+      // pi aborts a running turn to compact; never let a click do that by surprise.
+      if (agent.status !== "idle" || agent.prompting > 0) throw new Error("Wait for pi to finish before compacting.");
+      // The summary is a model call of its own and can take minutes; process exit still rejects.
+      const { tokensBefore, estimatedTokensAfter } = await rpc.request<CompactResult>(
+        "compact", instructions ? { customInstructions: instructions } : {}, { timeoutMs: false },
+      );
+      return { tokensBefore, estimatedTokensAfter };
     });
   }
 
@@ -249,6 +298,7 @@ export class AgentHost {
       stateRequests: 0,
       appliedState: 0,
       commands: 0,
+      prompting: 0,
       settles: 0,
       lastCommandAt: this.clock.now(),
       events: [],
@@ -319,12 +369,14 @@ export class AgentHost {
     const agent = this.findAgent(agentId);
     this.requireActive(agent);
     if (agent.reloading) throw new Error("The pi agent is reloading. Try again shortly.");
-    this.touch(agent);
     agent.commands++;
+    this.touch(agent);
     try {
       return await run(agent.rpc, agent);
     } finally {
       agent.commands--;
+      // Idle time counts from when pi finished the command, not when it was sent.
+      if (this.agents.get(agent.id) === agent) this.touch(agent);
       this.handlePendingReload(agent);
     }
   }
@@ -485,7 +537,8 @@ export class AgentHost {
   private scheduleIdleClose(agent: Agent): void {
     this.clock.clearTimeout(agent.idleTimer);
     agent.idleTimer = undefined;
-    if (agent.status !== "idle" || agent.closing || agent.ui.hasDialogs) return;
+    // A command still in flight (a compaction, an extension command) is work, even while idle.
+    if (agent.status !== "idle" || agent.closing || agent.ui.hasDialogs || agent.commands > 0) return;
     const remaining = IDLE_TIMEOUT_MS - (this.clock.now() - agent.lastCommandAt);
     agent.idleTimer = this.clock.setTimeout(() => {
       agent.idleTimer = undefined;

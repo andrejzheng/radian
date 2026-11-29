@@ -108,7 +108,7 @@ function isFileDrag(event: DragEvent) {
 }
 
 export function Composer({ view }: { view?: AgentView }) {
-  const { prompt, abort, dequeue, setDraft, attach, detach } = useAgents();
+  const { prompt, abort, dequeue, setDraft, attach, detach, compact } = useAgents();
   const text = useAgents((s) => (view ? (s.drafts[view.agentId] ?? "") : ""));
   const attachments = useAgents((s) => (view ? (s.attachments[view.agentId] ?? NO_ATTACHMENTS) : NO_ATTACHMENTS));
   const setText = (value: string) => view && setDraft(view.agentId, value);
@@ -117,7 +117,7 @@ export function Composer({ view }: { view?: AgentView }) {
   const fileInput = useRef<HTMLInputElement>(null);
   const sending = !!view && sendingFor === view.agentId;
   const running = view?.status === "running";
-  const usable = !!view && view.status !== "exited" && view.status !== "starting";
+  const usable = !!view && view.status !== "exited" && view.status !== "starting" && view.compacting !== "manual";
   const statuses = Object.values(view?.ui.statuses ?? {}).filter(Boolean);
   const imagesBlocked = attachments.length > 0 && !!view?.model && !view.model.input.includes("image");
   const reading = useAgents((s) => (view ? (s.reading[view.agentId] ?? 0) : 0));
@@ -128,7 +128,17 @@ export function Composer({ view }: { view?: AgentView }) {
     if (!view || !ready || !usable || sending) return;
     const agentId = view.agentId;
     setSendingFor(agentId);
-    await prompt(agentId, message, behavior);
+    // `/compact` is built into the pi terminal app, not RPC prompts; Radian runs it the same way.
+    const compactCommand = /^\/compact(?:\s+([\s\S]*))?$/.exec(message);
+    if (compactCommand && !attachments.length) {
+      if (running) useAgents.setState({ error: "Wait for pi to finish before compacting." });
+      else if (await compact(agentId, compactCommand[1]?.trim() || undefined)) {
+        // The composer reopens before compact() resolves; keep anything typed since.
+        if (useAgents.getState().drafts[agentId]?.trim() === message) setDraft(agentId, "");
+      }
+    } else {
+      await prompt(agentId, message, behavior);
+    }
     setSendingFor((current) => (current === agentId ? undefined : current));
   }
 
@@ -153,11 +163,11 @@ export function Composer({ view }: { view?: AgentView }) {
 
   return (
     <div className="mx-auto w-full max-w-3xl px-6 pb-5">
-      {running && (
+      {(running || view?.compacting) && (
         <div className="flex items-center gap-2 px-1 pb-2 text-[12.5px] text-muted-foreground">
           <IconLoader2 className="size-3.5 animate-spin" />
-          <span className="flex-1">Working…</span>
-          <span className="text-[12px]">↵ steer · ⌥↵ after this run</span>
+          <span className="flex-1">{view?.compacting ? "Compacting context…" : "Working…"}</span>
+          {running && <span className="text-[12px]">↵ steer · ⌥↵ after this run</span>}
         </div>
       )}
       {view && <QueuedMessages queue={view.queue} onEdit={() => void dequeue(view.agentId)} />}
@@ -230,9 +240,10 @@ export function Composer({ view }: { view?: AgentView }) {
             </>
           )}
           <span className="flex-1" />
-          {/* Stop stays available while a steering message is being written, and while a send waits
-              on pi (an extension command answers only when it finishes). */}
-          {(running || sending) && view && (
+          {/* Stop stays available while a steering message is being written, while a send waits
+              on pi (an extension command answers only when it finishes), and while pi compacts,
+              however the compaction started. */}
+          {(running || sending || !!view?.compacting) && view && (
             <Button
               size="icon-sm"
               variant={ready ? "secondary" : "default"}

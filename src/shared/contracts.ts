@@ -135,6 +135,27 @@ export interface QueuedMessages {
   followUp: string[];
 }
 
+export interface SessionStats {
+  userMessages: number;
+  assistantMessages: number;
+  toolCalls: number;
+  /** Across the whole session, including compaction and branch summaries. */
+  tokens: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number };
+  /** In the provider's currency units (usually USD). */
+  cost: number;
+  /**
+   * The context pi would send next. Absent without a model; `tokens` and `percent` are null right
+   * after compaction until the next reply reports real usage.
+   */
+  context?: { tokens: number | null; window: number; percent: number | null };
+}
+
+export interface CompactResult {
+  tokensBefore: number;
+  /** pi's estimate for the rebuilt context, not a provider count. */
+  estimatedTokensAfter?: number;
+}
+
 /** What Stop took back from pi's queue, also when the abort itself then failed. */
 export interface StopResult {
   queued: QueuedMessages;
@@ -186,6 +207,8 @@ export const IPC = {
   agentsPrompt: "agents:prompt",
   agentsAbort: "agents:abort",
   agentsDequeue: "agents:dequeue",
+  agentsStats: "agents:stats",
+  agentsCompact: "agents:compact",
   agentsModels: "agents:models",
   agentsSetModel: "agents:set-model",
   agentsSetThinkingLevel: "agents:set-thinking-level",
@@ -226,6 +249,13 @@ export interface RadianApi {
      * first and its text returned for the composer, like Esc in the pi terminal app.
      */
     abort(input: { agentId: string }): Promise<Result<StopResult>>;
+    /** Token, cost and context-window figures for the session (`get_session_stats`). */
+    stats(input: { agentId: string }): Promise<Result<SessionStats>>;
+    /**
+     * Summarizes earlier context to free the context window. pi aborts a running turn first, so the
+     * renderer only offers it while idle. Waits as long as the summary takes.
+     */
+    compact(input: { agentId: string; instructions?: string }): Promise<Result<CompactResult>>;
     /** Takes the queued messages back out of pi (`clear_queue`), for editing. */
     dequeue(input: { agentId: string }): Promise<Result<QueuedMessages>>;
     models(input: { agentId: string }): Promise<Result<ModelChoices>>;

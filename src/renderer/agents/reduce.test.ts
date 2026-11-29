@@ -146,4 +146,18 @@ describe("reduce", () => {
   it("shows extension notifications with their level", () => {
     expect(reduce(base(), { type: "host_ui_notify", message: "Blocked", level: "error" }).notice).toEqual({ text: "Blocked", tone: "error" });
   });
+  it("tracks compaction and marks the compacted point in the conversation", () => {
+    let view = fold([{ type: "compaction_start", reason: "manual" }]);
+    expect(view).toMatchObject({ compacting: "manual", notice: { text: "Compacting context…" } });
+    expect(fold([{ type: "compaction_start", reason: "threshold" }]).compacting).toBe("auto");
+    view = reduce(view, {
+      type: "compaction_end", reason: "manual", aborted: false,
+      result: { summary: "Did things", tokensBefore: 152_000, estimatedTokensAfter: 31_500 },
+    }, 1000);
+    expect(view.compacting).toBeUndefined();
+    expect(view.messages.at(-1)).toEqual({ role: "compactionSummary", summary: "Did things", tokensBefore: 152_000, timestamp: 1000 });
+    expect(view.notice?.text).toBe("Compacted context from 152k to about 32k tokens.");
+    view = fold([{ type: "compaction_start", reason: "manual" }, { type: "compaction_end", reason: "manual", aborted: true }]);
+    expect(view).toMatchObject({ compacting: undefined, messages: [], notice: undefined });
+  });
 });

@@ -577,6 +577,43 @@ describe("AgentHost", () => {
     });
   });
 
+  it("reports session stats and compacts only while idle", async () => {
+    setup();
+    const { agentId } = await host.open(summary.file);
+    await expect(host.stats(agentId)).resolves.toEqual({
+      userMessages: 1, assistantMessages: 2, toolCalls: 3,
+      tokens: { input: 100, output: 20, cacheRead: 50, cacheWrite: 5, total: 175 }, cost: 0.25,
+      context: { tokens: null, window: 4096, percent: null },
+    });
+    await expect(host.compact(agentId, "keep the plan")).resolves.toEqual({ tokensBefore: 3000, estimatedTokensAfter: 400 });
+    await host.prompt(agentId, "hold");
+    await expect(host.compact(agentId)).rejects.toThrow("Wait for pi to finish");
+  });
+
+  it("refuses to compact while a sent prompt is still unanswered", async () => {
+    setup();
+    const { agentId } = await host.open(summary.file);
+    const pending = host.prompt(agentId, "slow-hook");
+    await expect(host.compact(agentId)).rejects.toThrow("Wait for pi to finish");
+    await pending;
+    await expect(host.compact(agentId)).resolves.toMatchObject({ tokensBefore: 3000 });
+  });
+
+  it("does not reclaim an idle pi while a long compaction is in flight", async () => {
+    setup({ flags: ["--slow-compact"] });
+    const { agentId } = await host.open(summary.file);
+    const [child] = children;
+    const compacting = host.compact(agentId);
+    await vi.advanceTimersByTimeAsync(idleMs + 1);
+    expect(child.stdin.writableEnded).toBe(false);
+    await compacting;
+    // The idle period starts over once compaction finishes.
+    await vi.advanceTimersByTimeAsync(idleMs - 1);
+    expect(child.stdin.writableEnded).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(child.stdin.writableEnded).toBe(true);
+  });
+
   it("sends attached images to pi as image content", async () => {
     const { events } = setup();
     const { agentId } = await host.open(summary.file);

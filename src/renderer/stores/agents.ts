@@ -9,6 +9,7 @@ import {
   type PromptImage,
   type QueuedMessages,
   type Result,
+  type SessionStats,
   type UiAnswer,
 } from "../../shared/contracts";
 import { fromSnapshot, reduce, type AgentView } from "../agents/reduce";
@@ -33,6 +34,8 @@ interface AgentsState {
    * put them back into the draft when the queue is taken back (Edit or Stop).
    */
   queuedImages: Record<string, { text: string; attachments: Attachment[] }[]>;
+  /** Latest `get_session_stats` per agent. */
+  stats: Record<string, SessionStats | undefined>;
 
   open(file: string): Promise<void>;
   create(): Promise<void>;
@@ -45,6 +48,8 @@ interface AgentsState {
   abort(agentId: string): Promise<void>;
   /** Takes queued messages back into the draft for editing. */
   dequeue(agentId: string): Promise<void>;
+  loadStats(agentId: string): Promise<void>;
+  compact(agentId: string, instructions?: string): Promise<boolean>;
   answerDialog(agentId: string, dialogId: string, answer: UiAnswer): Promise<void>;
   loadChoices(agentId: string): Promise<void>;
   setModel(agentId: string, provider: string, modelId: string): Promise<void>;
@@ -159,6 +164,7 @@ export const useAgents = create<AgentsState>((set, get) => {
     attachments: {},
     reading: {},
     queuedImages: {},
+    stats: {},
 
     async open(file) {
       const ticket = ++selection;
@@ -268,6 +274,25 @@ export const useAgents = create<AgentsState>((set, get) => {
       if (!stopped) return;
       restore(agentId, stopped.queued);
       if (stopped.error && get().active === agentId) set({ error: `pi did not stop: ${stopped.error}` });
+    },
+
+    async loadStats(agentId) {
+      // Quietly: the panel keeps the last figures if pi is busy or gone.
+      const result = await window.radian.agents.stats({ agentId }).catch(() => undefined);
+      if (result?.ok) set((s) => ({ stats: { ...s.stats, [agentId]: result.data } }));
+    },
+
+    async compact(agentId, instructions) {
+      const result = await window.radian.agents.compact({ agentId, instructions });
+      if (!result.ok) {
+        // A failure pi reported through compaction_end is already in the conversation.
+        const shown = get().agents[agentId]?.notice?.text.includes(result.error.message);
+        if (get().active === agentId) set({ error: shown ? undefined : result.error.message });
+        return false;
+      }
+      if (get().active === agentId) set({ error: undefined });
+      await get().loadStats(agentId);
+      return true;
     },
 
     async dequeue(agentId) {
