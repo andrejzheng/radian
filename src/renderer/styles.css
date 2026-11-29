@@ -119,3 +119,12 @@ button:disabled {
 .app-drag :is(button, a, input, select, textarea) {
   -webkit-app-region: no-drag;
 }
+/* Streamdown's fullscreen views start below the title bar (h-12) so the window stays draggable. */
+:is([data-streamdown="table-fullscreen"], [data-streamdown="mermaid-fullscreen"]) {
+  top: 3rem;
+}
+/* Electron drag regions ignore stacking, so anything else portaled over the title bar
+   (link modal, menus, dialogs) must carve itself out. */
+:is([role="dialog"], [role="menu"], [data-streamdown="link-safety-modal"]) {
+  -webkit-app-region: no-drag;
+}
