@@ -153,7 +153,7 @@ describe("AgentHost", () => {
       cwd,
       sessionFile: summary.file,
       sessionName: "Saved conversation",
-      model: { provider: "fake", id: "one", name: "Model One", reasoning: true, contextWindow: 4096 },
+      model: { provider: "fake", id: "one", name: "Model One", reasoning: true, contextWindow: 4096, input: ["text", "image"] },
       thinkingLevel: "medium",
       status: "idle",
       messages: [{ role: "user", content: "History 1", timestamp: 1 }],
@@ -360,7 +360,7 @@ describe("AgentHost", () => {
     onEvents.mockClear();
 
     await host.prompt(agentId, "hold");
-    await expect(host.abort(agentId)).resolves.toBeNull();
+    await expect(host.abort(agentId)).resolves.toEqual({ queued: { steering: [], followUp: [] } });
     await vi.advanceTimersByTimeAsync(100);
     expect((await host.open(summary.file)).ui.dialogs).toEqual([]);
     expect(events().filter(({ type }) =>
@@ -379,7 +379,7 @@ describe("AgentHost", () => {
     const { agentId } = await host.open(summary.file);
     await host.prompt(agentId, "hold");
     onEvents.mockClear();
-    await expect(host.abort(agentId)).resolves.toBeNull();
+    await expect(host.abort(agentId)).resolves.toEqual({ queued: { steering: [], followUp: [] } });
     await vi.advanceTimersByTimeAsync(100);
     expect((await host.open(summary.file)).ui.dialogs).toEqual([]);
     expect(events().filter(({ type }) => type.startsWith("host_dialog") || type === "test_ui_response")).toEqual([
@@ -475,8 +475,8 @@ describe("AgentHost", () => {
     await host.models(agentId);
     await expect(host.prompt(agentId, "rename")).resolves.toEqual({ disposition: "handled" });
     await expect(host.models(agentId)).resolves.toEqual({
-      models: [{ provider: "another-provider", id: "one", name: "Model One", reasoning: true, contextWindow: 4096 }],
-      current: { provider: "another-provider", id: "one", name: "Model One", reasoning: true, contextWindow: 4096 },
+      models: [{ provider: "another-provider", id: "one", name: "Model One", reasoning: true, contextWindow: 4096, input: ["text", "image"] }],
+      current: { provider: "another-provider", id: "one", name: "Model One", reasoning: true, contextWindow: 4096, input: ["text", "image"] },
       thinkingLevel: "high",
       thinkingLevels: ["off", "medium", "high"],
     });
@@ -533,11 +533,58 @@ describe("AgentHost", () => {
     await expect(host.prompt(agentId, "while running", "followUp")).resolves.toEqual({ disposition: "queued" });
     await vi.advanceTimersByTimeAsync(idleMs + 1);
     expect(child.stdin.writableEnded).toBe(false);
-    await expect(host.abort(agentId)).resolves.toBeNull();
+    // pi would run queued messages after the abort, so they come back out first.
+    await expect(host.abort(agentId)).resolves.toEqual({ queued: { steering: [], followUp: ["while running"] } });
     const closed = once(child, "close");
     await vi.advanceTimersByTimeAsync(idleMs);
     await closed;
     expect(child.exitCode).toBe(0);
+  });
+
+  it("clears the queue before aborting and can hand queued text back without stopping", async () => {
+    const { events, onEvents } = setup();
+    const { agentId } = await host.open(summary.file);
+    await host.prompt(agentId, "hold");
+    await host.prompt(agentId, "change course", "steer");
+    await host.prompt(agentId, "then summarize", "followUp");
+    await expect(host.dequeue(agentId)).resolves.toEqual({ steering: ["change course"], followUp: ["then summarize"] });
+    await host.prompt(agentId, "again", "followUp");
+    onEvents.mockClear();
+    await expect(host.abort(agentId)).resolves.toEqual({ queued: { steering: [], followUp: ["again"] } });
+    await vi.advanceTimersByTimeAsync(16);
+    expect(events().filter(({ type }) => type === "test_abort")).toEqual([{ type: "test_abort", queued: 0 }]);
+  });
+
+  it("refuses new messages while Stop is clearing the queue", async () => {
+    setup({ flags: ["--slow-clear-queue"] });
+    const { agentId } = await host.open(summary.file);
+    await host.prompt(agentId, "hold");
+    await host.prompt(agentId, "queued", "followUp");
+    const stopping = host.abort(agentId);
+    await expect(host.prompt(agentId, "slipped in", "followUp")).rejects.toThrow("pi is stopping");
+    await expect(stopping).resolves.toEqual({ queued: { steering: [], followUp: ["queued"] } });
+    await expect(host.prompt(agentId, "after stop")).resolves.toBeDefined();
+  });
+
+  it("returns the cleared queue even when pi rejects the abort", async () => {
+    setup({ flags: ["--fail-abort"] });
+    const { agentId } = await host.open(summary.file);
+    await host.prompt(agentId, "hold");
+    await host.prompt(agentId, "keep me", "steer");
+    await expect(host.abort(agentId)).resolves.toEqual({
+      queued: { steering: ["keep me"], followUp: [] },
+      error: "abort failed",
+    });
+  });
+
+  it("sends attached images to pi as image content", async () => {
+    const { events } = setup();
+    const { agentId } = await host.open(summary.file);
+    await host.prompt(agentId, "", undefined, [{ data: "aGk=", mimeType: "image/png" }]);
+    await vi.advanceTimersByTimeAsync(16);
+    expect(events().filter(({ type }) => type === "test_prompt")).toEqual([
+      { type: "test_prompt", message: "", images: [{ type: "image", data: "aGk=", mimeType: "image/png" }] },
+    ]);
   });
 
   it("reports an exited agent on a crash and lets the saved session reopen", async () => {
@@ -641,7 +688,7 @@ describe("AgentHost", () => {
     ]);
     expect(start).toHaveBeenCalledTimes(1);
 
-    await expect(host.abort(agentId)).resolves.toBeNull();
+    await expect(host.abort(agentId)).resolves.toEqual({ queued: { steering: [], followUp: [] } });
     await vi.waitFor(() => expect(events().map((event) => event.type)).toContain("host_reloaded"));
     const types = events().map((event) => event.type);
     expect(types.indexOf("host_external_change")).toBeLessThan(types.indexOf("agent_settled"));

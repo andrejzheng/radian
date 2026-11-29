@@ -113,6 +113,35 @@ export interface ModelChoices {
   thinkingLevels: string[];
 }
 
+/** An image sent with a prompt; pi resizes it to what the model accepts. */
+export interface PromptImage {
+  /** Base64 without a data: prefix. */
+  data: string;
+  mimeType: PromptImageType;
+}
+
+export const PROMPT_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const;
+export type PromptImageType = (typeof PROMPT_IMAGE_TYPES)[number];
+export const MAX_PROMPT_IMAGES = 10;
+/** Per image, in base64 characters (about 15 MB of image data). */
+export const MAX_PROMPT_IMAGE_LENGTH = 20 * 1024 * 1024;
+
+/**
+ * Text of messages pi had queued. Images attached to queued messages are not returned by pi,
+ * so they are lost when a queue is taken back.
+ */
+export interface QueuedMessages {
+  steering: string[];
+  followUp: string[];
+}
+
+/** What Stop took back from pi's queue, also when the abort itself then failed. */
+export interface StopResult {
+  queued: QueuedMessages;
+  /** Set when the queue was cleared but pi did not acknowledge the abort. */
+  error?: string;
+}
+
 /** Host-level changes Radian adds next to pi's own session events. */
 export type HostEvent =
   | { type: "host_status"; status: AgentStatus; exitReason?: string }
@@ -156,6 +185,7 @@ export const IPC = {
   agentsPickDirectory: "agents:pick-directory",
   agentsPrompt: "agents:prompt",
   agentsAbort: "agents:abort",
+  agentsDequeue: "agents:dequeue",
   agentsModels: "agents:models",
   agentsSetModel: "agents:set-model",
   agentsSetThinkingLevel: "agents:set-thinking-level",
@@ -181,13 +211,23 @@ export interface RadianApi {
     create(input: { cwd: string }): Promise<Result<AgentSnapshot>>;
     /** Native folder picker; undefined when cancelled. */
     pickDirectory(): Promise<Result<string | undefined>>;
-    /** While running, `streamingBehavior` is required (pi rejects it otherwise). */
+    /**
+     * While running, `streamingBehavior` is required (pi rejects it otherwise); when idle pi ignores it.
+     * `message` may be empty only when images are attached.
+     */
     prompt(input: {
       agentId: string;
       message: string;
       streamingBehavior?: "steer" | "followUp";
+      images?: PromptImage[];
     }): Promise<Result<{ disposition: "started" | "queued" | "handled" }>>;
-    abort(input: { agentId: string }): Promise<Result<null>>;
+    /**
+     * Stops the run. pi would still deliver queued messages after an abort, so the queue is cleared
+     * first and its text returned for the composer, like Esc in the pi terminal app.
+     */
+    abort(input: { agentId: string }): Promise<Result<StopResult>>;
+    /** Takes the queued messages back out of pi (`clear_queue`), for editing. */
+    dequeue(input: { agentId: string }): Promise<Result<QueuedMessages>>;
     models(input: { agentId: string }): Promise<Result<ModelChoices>>;
     setModel(input: { agentId: string; provider: string; modelId: string }): Promise<Result<null>>;
     setThinkingLevel(input: { agentId: string; level: string }): Promise<Result<null>>;

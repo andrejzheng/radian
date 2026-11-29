@@ -1,4 +1,29 @@
-import type { RadianApi, UiAnswer } from "../shared/contracts";
+import {
+  MAX_PROMPT_IMAGE_LENGTH,
+  MAX_PROMPT_IMAGES,
+  PROMPT_IMAGE_TYPES,
+  type PromptImage,
+  type RadianApi,
+  type UiAnswer,
+} from "../shared/contracts";
+
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+
+function readImages(value: unknown): PromptImage[] | undefined {
+  if (value === undefined) return;
+  if (!Array.isArray(value) || value.length > MAX_PROMPT_IMAGES)
+    throw new Error(`"images" must be an array of at most ${MAX_PROMPT_IMAGES} images`);
+  return value.map((image) => {
+    const record = readObject(image, ["data", "mimeType"]);
+    const { data, mimeType } = record;
+    if (!PROMPT_IMAGE_TYPES.includes(mimeType as PromptImage["mimeType"]))
+      throw new Error(`Image type must be one of ${PROMPT_IMAGE_TYPES.join(", ")}`);
+    if (typeof data !== "string" || !data || data.length % 4 !== 0 || !BASE64.test(data))
+      throw new Error("Image data must be base64");
+    if (data.length > MAX_PROMPT_IMAGE_LENGTH) throw new Error("Image is too large");
+    return { data, mimeType: mimeType as PromptImage["mimeType"] };
+  });
+}
 
 function readObject(input: unknown, fields: string[]): Record<string, unknown> {
   if (!input || typeof input !== "object" || Array.isArray(input))
@@ -46,15 +71,14 @@ export const agentInput = {
     };
   },
   prompt(input: unknown): Parameters<RadianApi["agents"]["prompt"]>[0] {
-    const record = readObject(input, ["agentId", "message", "streamingBehavior"]);
+    const record = readObject(input, ["agentId", "message", "streamingBehavior", "images"]);
     const { streamingBehavior } = record;
     if (streamingBehavior !== undefined && streamingBehavior !== "steer" && streamingBehavior !== "followUp")
       throw new Error('"streamingBehavior" must be "steer" or "followUp"');
-    return {
-      agentId: readString(record, "agentId"),
-      message: readString(record, "message"),
-      streamingBehavior,
-    };
+    const images = readImages(record.images);
+    // An image on its own is a complete message.
+    const message = images?.length && record.message === "" ? "" : readString(record, "message");
+    return { agentId: readString(record, "agentId"), message, streamingBehavior, ...(images ? { images } : {}) };
   },
   pickDirectory(input: unknown): void {
     if (input !== undefined) throw new Error("The directory picker does not take any input");

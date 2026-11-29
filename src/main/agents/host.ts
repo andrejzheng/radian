@@ -8,6 +8,9 @@ import type {
   AgentStatus,
   ModelChoices,
   SessionSummary,
+  PromptImage,
+  QueuedMessages,
+  StopResult,
   UiAnswer,
 } from "../../shared/contracts";
 import type { AgentMessage, PiEvent, PiModel, PiState } from "../../shared/pi";
@@ -38,6 +41,8 @@ interface Agent {
   sessionFile?: string;
   /** Counts agent_settled events, to tell whether a run finished before its prompt response arrived. */
   settles: number;
+  /** True while Stop is clearing the queue and aborting; new messages are refused meanwhile. */
+  stopping?: boolean;
   rpc: RpcClient;
   ui: UiBroker;
   status: AgentStatus;
@@ -65,9 +70,14 @@ async function requireDirectory(cwd: string): Promise<void> {
   if (!info.isDirectory()) throw new Error(`Working directory is not a directory: ${cwd}`);
 }
 
-function publicModel({ id, name, provider, reasoning, contextWindow }: PiModel): PiModel {
+function publicModel({ id, name, provider, reasoning, contextWindow, input }: PiModel): PiModel {
   // Configured models may contain provider headers that the renderer does not need.
-  return { id, name, provider, reasoning, contextWindow };
+  return { id, name, provider, reasoning, contextWindow, input: Array.isArray(input) ? input : ["text"] };
+}
+
+async function clearQueue(rpc: RpcClient): Promise<QueuedMessages> {
+  const { steering, followUp } = await rpc.request<QueuedMessages>("clear_queue");
+  return { steering: steering ?? [], followUp: followUp ?? [] };
 }
 
 export class AgentHost {
@@ -117,13 +127,17 @@ export class AgentHost {
     agentId: string,
     message: string,
     streamingBehavior?: "steer" | "followUp",
+    images?: PromptImage[],
   ): Promise<{ disposition: "started" | "queued" | "handled" }> {
     return this.command(agentId, async (rpc, agent) => {
+      if (agent.stopping) throw new Error("pi is stopping. Send again once it has stopped.");
       const settles = agent.settles;
       const result = await rpc.request<{ disposition: "started" | "queued" | "handled" }>(
         // An extension command (`/name`) answers only once its handler returns, which can mean
         // waiting for the user to answer one of its dialogs. Process exit still rejects it.
-        "prompt", { message, streamingBehavior }, { timeoutMs: false },
+        "prompt",
+        { message, streamingBehavior, images: images?.map((image) => ({ type: "image", ...image })) },
+        { timeoutMs: false },
       );
       // pi answers before agent_start; treat the turn as running now so nothing reloads pi under it,
       // unless the whole run already settled before the response arrived.
@@ -135,18 +149,32 @@ export class AgentHost {
     });
   }
 
-  async abort(agentId: string): Promise<null> {
-    await this.command(agentId, async (rpc, agent) => {
+  async abort(agentId: string): Promise<StopResult> {
+    return this.command(agentId, async (rpc, agent) => {
       agent.ui.cancelPending(rpc);
       // Hooks that run while pi stops (agent_end) may ask again; pi would wait for that answer first.
       agent.ui.cancelNew = true;
+      // A message sent between clear_queue and abort would be queued again and still delivered.
+      agent.stopping = true;
       try {
-        return await rpc.request("abort");
+        // pi keeps delivering queued messages after an abort; take them back first.
+        const queued = await clearQueue(rpc);
+        try {
+          await rpc.request("abort");
+          return { queued };
+        } catch (error) {
+          // The queue is already gone from pi; its text must still reach the composer.
+          return { queued, error: (error as Error).message };
+        }
       } finally {
         agent.ui.cancelNew = false;
+        agent.stopping = false;
       }
     });
-    return null;
+  }
+
+  async dequeue(agentId: string): Promise<QueuedMessages> {
+    return this.command(agentId, (rpc) => clearQueue(rpc));
   }
 
   async answerDialog(agentId: string, dialogId: string, answer: UiAnswer): Promise<null> {

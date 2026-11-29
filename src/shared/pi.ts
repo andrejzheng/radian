@@ -165,6 +165,8 @@ export interface PiModel {
   provider: string;
   reasoning: boolean;
   contextWindow: number;
+  /** Input kinds the model accepts, e.g. ["text", "image"]. */
+  input: string[];
 }
 
 /** What get_state reports about the running session (docs/rpc-commands.md#get_state). */

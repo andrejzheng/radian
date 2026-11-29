@@ -19,6 +19,7 @@ const api: RadianApi = {
     pickDirectory: () => ipcRenderer.invoke(IPC.agentsPickDirectory),
     prompt: (input) => ipcRenderer.invoke(IPC.agentsPrompt, input),
     abort: (input) => ipcRenderer.invoke(IPC.agentsAbort, input),
+    dequeue: (input) => ipcRenderer.invoke(IPC.agentsDequeue, input),
     models: (input) => ipcRenderer.invoke(IPC.agentsModels, input),
     setModel: (input) => ipcRenderer.invoke(IPC.agentsSetModel, input),
     setThinkingLevel: (input) => ipcRenderer.invoke(IPC.agentsSetThinkingLevel, input),

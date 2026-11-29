@@ -20,11 +20,12 @@ let thinkingLevel = "medium";
 let isStreaming = args.includes("--streaming");
 let rejectedCursor = false;
 let model = {
-  provider: "fake", id: "one", name: "Model One", reasoning: true, contextWindow: 4096,
+  provider: "fake", id: "one", name: "Model One", reasoning: true, contextWindow: 4096, input: ["text", "image"],
   headers: { Authorization: "fake-secret" },
 };
 let held;
 let frameTail;
+const queue = { steering: [], followUp: [] };
 
 function encode(record) {
   return `${JSON.stringify(record)}\n`;
@@ -124,7 +125,21 @@ function handle(command) {
       addEntry("thinking_level_change", { thinkingLevel });
       write({ type: "thinking_level_changed", level: thinkingLevel }, response(command));
       break;
+    case "clear_queue": {
+      const cleared = { steering: [...queue.steering], followUp: [...queue.followUp] };
+      queue.steering = [];
+      queue.followUp = [];
+      const reply = () => write({ type: "queue_update", steering: [], followUp: [] }, response(command, cleared));
+      if (args.includes("--slow-clear-queue")) setTimeout(reply, 200);
+      else reply();
+      break;
+    }
     case "abort":
+      if (args.includes("--fail-abort")) {
+        write({ type: "response", id: command.id, command: "abort", success: false, error: "abort failed" });
+        break;
+      }
+      write({ type: "test_abort", queued: queue.steering.length + queue.followUp.length });
       isStreaming = false;
       if (args.includes("--dialog-on-abort"))
         write({ type: "extension_ui_request", id: "late-dialog", method: "confirm", title: "Stop anyway?" });
@@ -172,6 +187,7 @@ function handle(command) {
 }
 
 function prompt(command) {
+  if (command.images) write({ type: "test_prompt", message: command.message, images: command.images });
   if (command.message.startsWith("ui ")) {
     const requests = JSON.parse(command.message.slice(3));
     write(
@@ -195,7 +211,8 @@ function prompt(command) {
     addEntry("session_info", { name: sessionName });
     write({ type: "session_info_changed", name: sessionName }, response(command, { disposition: "handled" }));
   } else if (isStreaming) {
-    write(response(command, { disposition: command.streamingBehavior === "followUp" ? "queued" : "handled" }));
+    queue[command.streamingBehavior === "followUp" ? "followUp" : "steering"].push(command.message);
+    write({ type: "queue_update", ...queue }, response(command, { disposition: "queued" }));
   } else {
     addMessage(command.message);
     write(

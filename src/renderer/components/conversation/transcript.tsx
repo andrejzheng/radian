@@ -22,11 +22,28 @@ function plainText(content: string | (TextContent | ImageContent)[]): string {
 }
 
 function UserRow({ message }: { message: UserMessage }) {
+  const blocks = typeof message.content === "string" ? [{ type: "text" as const, text: message.content }] : message.content;
+  const images = blocks.filter((b): b is ImageContent => b.type === "image");
+  const text = blocks.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n");
   return (
-    <div className="flex justify-end pt-3">
-      <div className="max-w-[85%] rounded-2xl bg-secondary px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap">
-        {plainText(message.content)}
-      </div>
+    <div className="flex flex-col items-end gap-2 pt-3">
+      {images.length > 0 && (
+        <div className="flex max-w-[85%] flex-wrap justify-end gap-2">
+          {images.map((image, i) => (
+            <img
+              key={i}
+              src={`data:${image.mimeType};base64,${image.data}`}
+              alt=""
+              className="max-h-48 max-w-64 rounded-xl border border-border object-contain"
+            />
+          ))}
+        </div>
+      )}
+      {text.trim() && (
+        <div className="max-w-[85%] rounded-2xl bg-secondary px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap">
+          {text}
+        </div>
+      )}
     </div>
   );
 }

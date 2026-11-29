@@ -66,4 +66,15 @@ describe("agent IPC input", () => {
     expect(() => agentInput.answerDialog({ agentId: "a", dialogId: "d", answer, other: true }))
       .toThrow("unexpected field");
   });
+  it("accepts images, alone or with text, and rejects anything that is not base64 of a known type", () => {
+    const image = { data: "aGk=", mimeType: "image/png" };
+    expect(agentInput.prompt({ agentId: "a", message: "", images: [image] })).toEqual({ agentId: "a", message: "", images: [image] });
+    expect(agentInput.prompt({ agentId: "a", message: "look", images: [] }).images).toEqual([]);
+    expect(() => agentInput.prompt({ agentId: "a", message: "", images: [] })).toThrow('"message"');
+    expect(() => agentInput.prompt({ agentId: "a", message: "x", images: [{ ...image, mimeType: "image/svg+xml" }] })).toThrow("Image type");
+    expect(() => agentInput.prompt({ agentId: "a", message: "x", images: [{ ...image, data: "not base64!" }] })).toThrow("base64");
+    expect(() => agentInput.prompt({ agentId: "a", message: "x", images: [{ ...image, extra: 1 }] })).toThrow("unexpected");
+    expect(() => agentInput.prompt({ agentId: "a", message: "x", images: Array(11).fill(image) })).toThrow("at most 10");
+    expect(() => agentInput.prompt({ agentId: "a", message: "x", images: [{ ...image, data: "A".repeat(20 * 1024 * 1024 + 4) }] })).toThrow("too large");
+  });
 });

@@ -1,5 +1,16 @@
 import { create } from "zustand";
-import type { AgentEventBatch, AgentSnapshot, ModelChoices, Result, UiAnswer } from "../../shared/contracts";
+import {
+  MAX_PROMPT_IMAGE_LENGTH,
+  MAX_PROMPT_IMAGES,
+  PROMPT_IMAGE_TYPES,
+  type AgentEventBatch,
+  type AgentSnapshot,
+  type ModelChoices,
+  type PromptImage,
+  type QueuedMessages,
+  type Result,
+  type UiAnswer,
+} from "../../shared/contracts";
 import { fromSnapshot, reduce, type AgentView } from "../agents/reduce";
 
 interface AgentsState {
@@ -13,13 +24,27 @@ interface AgentsState {
   choices: Record<string, ModelChoices | undefined>;
   /** Unsent composer text per agent, so a draft never follows the user into another session. */
   drafts: Record<string, string>;
+  /** Images attached to the unsent draft, per agent. */
+  attachments: Record<string, Attachment[]>;
+  /** Images still being read from disk, per agent; sending waits for them. */
+  reading: Record<string, number>;
+  /**
+   * Images of messages pi has queued. pi's queue only returns text, so Radian keeps the images to
+   * put them back into the draft when the queue is taken back (Edit or Stop).
+   */
+  queuedImages: Record<string, { text: string; attachments: Attachment[] }[]>;
 
   open(file: string): Promise<void>;
   create(): Promise<void>;
   receive(batch: AgentEventBatch): void;
   setDraft(agentId: string, text: string): void;
-  prompt(agentId: string, message: string): Promise<boolean>;
+  /** While running, steers by default; `followUp` waits until the run finishes. */
+  prompt(agentId: string, message: string, behavior?: "steer" | "followUp"): Promise<boolean>;
+  attach(agentId: string, files: File[]): Promise<void>;
+  detach(agentId: string, attachmentId: string): void;
   abort(agentId: string): Promise<void>;
+  /** Takes queued messages back into the draft for editing. */
+  dequeue(agentId: string): Promise<void>;
   answerDialog(agentId: string, dialogId: string, answer: UiAnswer): Promise<void>;
   loadChoices(agentId: string): Promise<void>;
   setModel(agentId: string, provider: string, modelId: string): Promise<void>;
@@ -32,6 +57,39 @@ function unwrap<T>(result: Result<T>): T {
 }
 
 type AgentEvent = AgentEventBatch["events"][number];
+
+export interface Attachment extends PromptImage {
+  id: string;
+  name: string;
+}
+
+/** Raw bytes that still fit in MAX_PROMPT_IMAGE_LENGTH once base64-encoded. */
+const MAX_IMAGE_BYTES = Math.floor(MAX_PROMPT_IMAGE_LENGTH / 4) * 3;
+
+/** Why a file cannot be attached, checked before reading it so a large selection never loads at all. */
+function rejectReason(file: File): string | undefined {
+  if (!PROMPT_IMAGE_TYPES.includes(file.type as PromptImage["mimeType"]))
+    return `${file.name || "This file"} is not a PNG, JPEG, GIF or WebP image`;
+  if (file.size > MAX_IMAGE_BYTES) return `${file.name || "The image"} is too large`;
+}
+
+function readImage(file: File): Promise<Attachment> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(reader.error ?? new Error(`Could not read ${file.name}`));
+    reader.onload = () => {
+      const data = String(reader.result).replace(/^data:[^,]*,/, "");
+      if (data.length > MAX_PROMPT_IMAGE_LENGTH) return reject(new Error(`${file.name || "The image"} is too large`));
+      resolve({ id: crypto.randomUUID(), name: file.name, data, mimeType: file.type as PromptImage["mimeType"] });
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+/** Queued text goes back in front of whatever the user is typing, oldest first. */
+function restoreDraft(draft: string, { steering, followUp }: QueuedMessages): string {
+  return [...steering, ...followUp, draft].filter((text) => text.trim()).join("\n\n");
+}
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -54,6 +112,24 @@ export const useAgents = create<AgentsState>((set, get) => {
       agents: { ...s.agents, [agentId]: events.reduce((v, e) => reduce(v, e), view) },
       ...(editorText ? { drafts: { ...s.drafts, [agentId]: editorText.text } } : {}),
     };
+  }
+
+  /** Puts queued text (and the images Radian kept for it) back in front of the draft. */
+  function restore(agentId: string, queued: QueuedMessages) {
+    const texts = [...queued.steering, ...queued.followUp];
+    set((s) => {
+      const kept = [...(s.queuedImages[agentId] ?? [])];
+      const images: Attachment[] = [];
+      for (const text of texts) {
+        const i = kept.findIndex((entry) => entry.text === text);
+        if (i !== -1) images.push(...kept.splice(i, 1)[0].attachments);
+      }
+      return {
+        drafts: { ...s.drafts, [agentId]: restoreDraft(s.drafts[agentId] ?? "", queued) },
+        attachments: { ...s.attachments, [agentId]: [...images, ...(s.attachments[agentId] ?? [])] },
+        queuedImages: { ...s.queuedImages, [agentId]: kept },
+      };
+    });
   }
 
   function install(ticket: number, snapshot: AgentSnapshot) {
@@ -80,6 +156,9 @@ export const useAgents = create<AgentsState>((set, get) => {
     agents: {},
     choices: {},
     drafts: {},
+    attachments: {},
+    reading: {},
+    queuedImages: {},
 
     async open(file) {
       const ticket = ++selection;
@@ -115,29 +194,85 @@ export const useAgents = create<AgentsState>((set, get) => {
         if (kept.length) early.set(batch.agentId, [...(early.get(batch.agentId) ?? []), ...kept]);
         return;
       }
-      set((s) => apply(s, batch.agentId, s.agents[batch.agentId] ?? view, batch.events));
+      set((s) => {
+        const next = apply(s, batch.agentId, s.agents[batch.agentId] ?? view, batch.events);
+        const kept = s.queuedImages[batch.agentId];
+        // Once a run settles, pi has delivered whatever is no longer queued; drop those images.
+        if (!kept?.length || !batch.events.some((e) => e.type === "agent_settled")) return next;
+        const { steering, followUp } = next.agents![batch.agentId].queue;
+        const still = kept.filter((entry) => steering.includes(entry.text) || followUp.includes(entry.text));
+        return { ...next, queuedImages: { ...s.queuedImages, [batch.agentId]: still } };
+      });
     },
 
     setDraft(agentId, text) {
       set((s) => ({ drafts: { ...s.drafts, [agentId]: text } }));
     },
 
-    async prompt(agentId, text) {
+    async prompt(agentId, text, behavior) {
       const view = get().agents[agentId];
       if (!view || view.status === "exited") return false;
-      // pi rejects a plain prompt mid-run; steering delivers it after the current tool calls.
-      const streamingBehavior = view.status === "running" ? "steer" : undefined;
+      const sent = get().attachments[agentId] ?? [];
+      // pi rejects a plain prompt mid-run and ignores streamingBehavior when idle. Always sending it
+      // covers the moment right after a send, before this view has heard that pi started running.
+      const streamingBehavior = behavior ?? "steer";
+      const images = sent.length ? sent.map(({ data, mimeType }) => ({ data, mimeType })) : undefined;
       const result = await command(agentId, () =>
-        window.radian.agents.prompt({ agentId, message: text, streamingBehavior }),
+        window.radian.agents.prompt({ agentId, message: text, streamingBehavior, images }),
       );
       if (result === undefined) return false;
-      // Clear only the text that was sent; the user may have kept typing meanwhile.
+      // Clear only what was sent; the user may have kept typing or attaching meanwhile.
       if (get().drafts[agentId]?.trim() === text) get().setDraft(agentId, "");
+      set((s) => ({
+        attachments: { ...s.attachments, [agentId]: (s.attachments[agentId] ?? []).filter((a) => !sent.includes(a)) },
+        ...(result.disposition === "queued" && sent.length
+          ? { queuedImages: { ...s.queuedImages, [agentId]: [...(s.queuedImages[agentId] ?? []), { text, attachments: sent }] } }
+          : {}),
+      }));
       return true;
     },
 
+    async attach(agentId, files) {
+      const failed: string[] = [];
+      const accepted = files.filter((file) => {
+        const reason = rejectReason(file);
+        if (reason) failed.push(reason);
+        return !reason;
+      });
+      // Reserve slots before reading, counting reads still in flight.
+      const s = get();
+      const free = Math.max(0, MAX_PROMPT_IMAGES - (s.attachments[agentId]?.length ?? 0) - (s.reading[agentId] ?? 0));
+      const toRead = accepted.slice(0, free);
+      if (accepted.length > toRead.length) failed.push(`A message can carry at most ${MAX_PROMPT_IMAGES} images`);
+      const count = (delta: number) =>
+        set((s) => ({ reading: { ...s.reading, [agentId]: (s.reading[agentId] ?? 0) + delta } }));
+      count(toRead.length);
+      const results = await Promise.allSettled(toRead.map(readImage));
+      const added = results.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+      failed.push(...results.flatMap((r) => (r.status === "rejected" ? [message(r.reason)] : [])));
+      set((s) => ({
+        attachments: { ...s.attachments, [agentId]: [...(s.attachments[agentId] ?? []), ...added] },
+        reading: { ...s.reading, [agentId]: (s.reading[agentId] ?? 0) - toRead.length },
+      }));
+      if (get().active === agentId) set({ error: failed.length ? failed.join(". ") : undefined });
+    },
+
+    detach(agentId, attachmentId) {
+      set((s) => ({
+        attachments: { ...s.attachments, [agentId]: (s.attachments[agentId] ?? []).filter((a) => a.id !== attachmentId) },
+      }));
+    },
+
     async abort(agentId) {
-      await command(agentId, () => window.radian.agents.abort({ agentId }));
+      const stopped = await command(agentId, () => window.radian.agents.abort({ agentId }));
+      if (!stopped) return;
+      restore(agentId, stopped.queued);
+      if (stopped.error && get().active === agentId) set({ error: `pi did not stop: ${stopped.error}` });
+    },
+
+    async dequeue(agentId) {
+      const queued = await command(agentId, () => window.radian.agents.dequeue({ agentId }));
+      if (queued) restore(agentId, queued);
     },
 
     async answerDialog(agentId, dialogId, answer) {

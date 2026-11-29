@@ -53,10 +53,11 @@ export function registerIpcHandlers(
     return canceled ? undefined : filePaths[0];
   });
   handle(IPC.agentsPrompt, (input) => {
-    const { agentId, message, streamingBehavior } = agentInput.prompt(input);
-    return agents.prompt(agentId, message, streamingBehavior);
+    const { agentId, message, streamingBehavior, images } = agentInput.prompt(input);
+    return agents.prompt(agentId, message, streamingBehavior, images);
   });
   handle(IPC.agentsAbort, (input) => agents.abort(agentInput.agent(input).agentId));
+  handle(IPC.agentsDequeue, (input) => agents.dequeue(agentInput.agent(input).agentId));
   handle(IPC.agentsModels, (input) => agents.models(agentInput.agent(input).agentId));
   handle(IPC.agentsSetModel, (input) => {
     const { agentId, provider, modelId } = agentInput.setModel(input);
