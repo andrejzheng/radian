@@ -46,6 +46,13 @@ export interface AgentView {
   exitReason?: string;
   /** Extension dialogs, statuses and widgets. */
   ui: ExtensionUi;
+  /**
+   * Set between compaction_start and compaction_end. pi refuses prompts only during manual
+   * compaction; automatic compaction mid-run still accepts steering and follow-ups.
+   */
+  compacting?: "manual" | "auto";
+  /** Bumped whenever the active branch may have moved, so an older session tree is not used. */
+  branchRevision: number;
 }
 
 const emptyUi = (): ExtensionUi => ({ dialogs: [], statuses: {}, widgets: {} });
@@ -64,6 +71,7 @@ export function fromSnapshot(snapshot: AgentSnapshot): AgentView {
     queue: { steering: [], followUp: [] },
     exitReason: snapshot.exitReason,
     ui: snapshot.ui,
+    branchRevision: 0,
   };
 }
 
@@ -106,6 +114,13 @@ function applyDelta(message: AssistantMessage, event: AssistantMessageEvent): As
   return { ...message, content };
 }
 
+/** 1234 → "1.2k", 1234567 → "1.2M". */
+export function tokens(n: number): string {
+  if (n < 1000) return String(n);
+  if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}k`;
+  return `${(n / 1_000_000).toFixed(1)}M`;
+}
+
 const info = (text: string): Notice => ({ text, tone: "info" });
 const warning = (text: string): Notice => ({ text, tone: "warning" });
 
@@ -123,7 +138,11 @@ function describe(event: PiEvent | HostEvent): Notice | undefined {
       return info("Compacting context…");
     case "compaction_end": {
       const e = event as Extract<PiEvent, { type: "compaction_end" }>;
-      return e.errorMessage ? warning(`Compaction failed: ${e.errorMessage}`) : undefined;
+      // pi already prefixes some of its messages.
+      if (e.errorMessage) return warning(/^compaction failed/i.test(e.errorMessage) ? e.errorMessage : `Compaction failed: ${e.errorMessage}`);
+      if (!e.result) return undefined;
+      const after = e.result.estimatedTokensAfter;
+      return info(`Compacted context from ${tokens(e.result.tokensBefore)}${after === undefined ? "" : ` to about ${tokens(after)}`} tokens.`);
     }
     case "extension_error": {
       const e = event as Extract<PiEvent, { type: "extension_error" }>;
@@ -150,6 +169,8 @@ export function reduce(view: AgentView, event: PiEvent | HostEvent, now = Date.n
   if (notice !== undefined || event.type === "compaction_end" || event.type === "auto_retry_end")
     view = { ...view, notice };
   const ui = view.ui;
+  if (event.type === "agent_start" || event.type === "host_navigated" || event.type === "host_reloaded")
+    view = { ...view, branchRevision: view.branchRevision + 1 };
 
   switch (event.type) {
     case "host_status": {
@@ -160,6 +181,7 @@ export function reduce(view: AgentView, event: PiEvent | HostEvent, now = Date.n
         status: e.status,
         exitReason: e.exitReason ?? view.exitReason,
         ui: e.status === "exited" ? emptyUi() : ui,
+        compacting: e.status === "exited" ? undefined : view.compacting,
       };
     }
     case "host_dialog_opened": {
@@ -186,10 +208,16 @@ export function reduce(view: AgentView, event: PiEvent | HostEvent, now = Date.n
       return {
         ...view,
         ...snapshot,
+        compacting: undefined,
         streaming: undefined,
         tools: {},
         queue: { steering: [], followUp: [] },
       };
+    }
+    case "host_navigated": {
+      // The active branch moved: pi's messages for it replace the conversation, live state starts over.
+      const { messages } = event as Extract<HostEvent, { type: "host_navigated" }>;
+      return { ...view, messages, streaming: undefined, tools: {}, queue: { steering: [], followUp: [] } };
     }
     case "host_state": {
       const { type: _, ...state } = event as Extract<HostEvent, { type: "host_state" }>;
@@ -249,6 +277,16 @@ export function reduce(view: AgentView, event: PiEvent | HostEvent, now = Date.n
     case "thinking_level_changed": {
       const e = event as Extract<PiEvent, { type: "thinking_level_changed" }>;
       return { ...view, thinkingLevel: e.level };
+    }
+    case "compaction_start": {
+      const { reason } = event as Extract<PiEvent, { type: "compaction_start" }>;
+      return { ...view, compacting: reason === "manual" ? "manual" : "auto" };
+    }
+    case "compaction_end": {
+      const { result } = event as Extract<PiEvent, { type: "compaction_end" }>;
+      // pi's next get_messages starts with this summary; show the same marker now.
+      const marker = result && { role: "compactionSummary" as const, summary: result.summary, tokensBefore: result.tokensBefore, timestamp: now };
+      return { ...view, compacting: undefined, messages: marker ? [...view.messages, marker] : view.messages };
     }
     case "agent_start":
       // A new run makes earlier notices (reloads, retries, cancelled dialogs) stale.

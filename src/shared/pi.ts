@@ -153,7 +153,14 @@ export type PiEvent =
   | { type: "session_info_changed"; name?: string }
   | { type: "thinking_level_changed"; level: string }
   | { type: "compaction_start"; reason: string }
-  | { type: "compaction_end"; reason: string; aborted: boolean; errorMessage?: string }
+  | {
+      type: "compaction_end";
+      reason: string;
+      aborted: boolean;
+      errorMessage?: string;
+      /** Present when compaction succeeded. */
+      result?: { summary: string; tokensBefore: number; estimatedTokensAfter?: number };
+    }
   | { type: "auto_retry_start"; attempt: number; maxAttempts: number; delayMs: number; errorMessage: string }
   | { type: "auto_retry_end"; success: boolean; attempt: number; finalError?: string }
   | { type: "extension_error"; extensionPath: string; event: string; error: string }
@@ -165,6 +172,8 @@ export interface PiModel {
   provider: string;
   reasoning: boolean;
   contextWindow: number;
+  /** Input kinds the model accepts, e.g. ["text", "image"]. */
+  input: string[];
 }
 
 /** What get_state reports about the running session (docs/rpc-commands.md#get_state). */

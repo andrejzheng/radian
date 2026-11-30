@@ -5,6 +5,7 @@ interface SessionsState {
   phase: "loading" | "ready" | "failed";
   root?: string;
   home?: string;
+  scratchRoot?: string;
   sessions: SessionSummary[];
   error?: string;
   load(): Promise<void>;
@@ -38,4 +39,20 @@ export function displayPath(path: string, home: string | undefined): string {
   if (!home) return path;
   if (path === home) return "~";
   return path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path;
+}
+
+/** Sessions started without a folder each run in their own directory under `scratchRoot`. */
+export function isScratch(cwd: string, scratchRoot: string | undefined): boolean {
+  return !!scratchRoot && cwd.startsWith(`${scratchRoot}/`);
+}
+
+/** A project's short name: its folder name, or `~` for the home directory. */
+export function projectLabel(cwd: string, home: string | undefined): string {
+  const path = displayPath(cwd, home);
+  return path === "~" ? "~" : (path.split("/").at(-1) ?? path);
+}
+
+/** Folders that have sessions, most recently used first, leaving out no-folder sessions. */
+export function recentFolders(sessions: SessionSummary[], scratchRoot: string | undefined): string[] {
+  return [...new Set(sessions.map((s) => s.cwd).filter((cwd) => !isScratch(cwd, scratchRoot)))];
 }

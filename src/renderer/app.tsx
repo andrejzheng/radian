@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { Conversation } from "./components/shell/conversation";
+import { LoginDialog } from "./components/login/login-dialog";
 import { Inspector } from "./components/shell/inspector";
 import { Sidebar } from "./components/shell/sidebar";
 import { useLayout } from "./stores/layout";
@@ -32,6 +33,7 @@ export function App() {
       {sidebar && <Sidebar />}
       <Conversation />
       {inspector && <Inspector />}
+      <LoginDialog />
     </div>
   );
 }

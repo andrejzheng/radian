@@ -2,13 +2,17 @@ import { app, BrowserWindow } from "electron";
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { IPC, type SessionList } from "../shared/contracts";
+import { spawn as spawnPty } from "node-pty";
+import semver from "semver";
+import { IPC, MIN_LOGIN_PI_VERSION, type SessionList } from "../shared/contracts";
 import { AgentHost } from "./agents/host";
 import { registerIpcHandlers } from "./ipc";
+import { LoginTerminals } from "./login/login-terminals";
 import { locatePi } from "./pi/locator";
 import { userEnvironment } from "./platform/user-env";
-import { SessionIndex } from "./sessions";
+import { SessionIndex, type IndexedSessions } from "./sessions";
 import { readSessionRoot } from "./sessions/root";
+import { readStartupDefaults } from "./pi/settings";
 
 let mainWindow: BrowserWindow | undefined;
 
@@ -24,6 +28,17 @@ async function loadPiRuntime(): Promise<{ path: string; env: NodeJS.ProcessEnv }
     case "unrecognized":
       throw new Error(`Could not determine the pi version at ${status.path}. Radian needs pi ${status.minimum} or newer.`);
   }
+}
+
+/** Older supported releases run conversations fine but have no `pi auth login`. */
+async function loadLoginRuntime(): Promise<{ path: string; env: NodeJS.ProcessEnv }> {
+  const [status, env] = await Promise.all([locatePi(), userEnvironment()]);
+  if (status.state !== "ready") return loadPiRuntime();
+  if (semver.lt(status.version, MIN_LOGIN_PI_VERSION))
+    throw new Error(
+      `Signing in from Radian needs pi ${MIN_LOGIN_PI_VERSION} or newer; pi ${status.version} is installed. Update pi, or use /login in the pi terminal app.`,
+    );
+  return { path: status.path, env };
 }
 
 async function createWindow(): Promise<void> {
@@ -75,7 +90,8 @@ else {
     if (process.platform !== "darwin") app.quit();
   });
   void app.whenReady().then(async () => {
-    const withHome = (list: Omit<SessionList, "home">): SessionList => ({ ...list, home: homedir() });
+    const scratchRoot = join(app.getPath("userData"), "scratch");
+    const withHome = (list: IndexedSessions): SessionList => ({ ...list, home: homedir(), scratchRoot });
     const sessions = new SessionIndex(async () => {
       const env = await userEnvironment();
       return readSessionRoot(env, env.HOME || homedir());
@@ -85,6 +101,9 @@ else {
       win.webContents.send(IPC.sessionsChanged, withHome(list));
     });
     const agents = new AgentHost({
+      bridgePath: app.isPackaged
+        ? join(process.resourcesPath, "radian-bridge.js")
+        : join(app.getAppPath(), "src/main/agents/bridge/radian-bridge.js"),
       loadRuntime: loadPiRuntime,
       spawn: (path, args, options) => spawn(path, args, { ...options, stdio: "pipe" }),
       findSession: async (file) => (await sessions.list()).sessions.find((session) => session.file === file),
@@ -94,6 +113,7 @@ else {
         win.webContents.send(IPC.agentsEvents, batch);
       },
     });
+    const login = new LoginTerminals({ loadRuntime: loadLoginRuntime, spawn: spawnPty, onSuccess: () => agents.refreshModels() });
     let quitting = false;
     let readyToQuit = false;
     app.on("before-quit", (event) => {
@@ -109,10 +129,16 @@ else {
         app.quit();
       };
       const deadline = setTimeout(finishQuit, 10_000);
-      void agents.closeAll().catch((error) => console.error("[agents] could not close pi sessions:", error))
-        .finally(finishQuit);
+      void Promise.allSettled([login.closeAll(), agents.closeAll()]).then((results) => {
+        for (const result of results) {
+          if (result.status === "rejected") console.error("[pi] could not close process:", result.reason);
+        }
+      }).finally(finishQuit);
     });
-    registerIpcHandlers(() => mainWindow, async () => withHome(await sessions.list()), agents);
+    registerIpcHandlers(() => mainWindow, async () => withHome(await sessions.list()), agents, login, scratchRoot, async () => {
+      const env = await userEnvironment();
+      return readStartupDefaults(env, env.HOME || homedir());
+    });
     await createWindow();
     app.on("activate", () => {
       if (!quitting && !mainWindow) void createWindow();

@@ -91,13 +91,7 @@ export function PiGate() {
         </Notice>
       );
     case "ready":
-      return (
-        <div className="text-center">
-          <p className="text-[22px] font-medium tracking-tight">What should pi work on?</p>
-          <p className="mt-2 text-[13px] text-muted-foreground">
-            Conversations arrive in phase 1.
-          </p>
-        </div>
-      );
+      // The New screen takes over once pi is usable.
+      return null;
   }
 }

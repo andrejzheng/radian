@@ -1,15 +1,30 @@
-import { IconMessagePlus, IconSearch } from "@tabler/icons-react";
+import { IconPlus, IconSearch } from "@tabler/icons-react";
 import type { ReactNode } from "react";
 import { useAgents } from "@/stores/agents";
+import { cn } from "@/utils/cn";
 import { SessionList } from "./session-list";
 
-function NavItem({ icon, label, onClick }: { icon: ReactNode; label: string; onClick?: () => void }) {
+function NavItem({
+  icon,
+  label,
+  selected,
+  onClick,
+}: {
+  icon: ReactNode;
+  label: string;
+  selected?: boolean;
+  onClick?: () => void;
+}) {
   return (
     <button
       type="button"
       disabled={!onClick}
       onClick={onClick}
-      className="flex h-8 w-full items-center gap-2.5 rounded-md px-2.5 text-[13px] text-foreground/90 hover:bg-secondary disabled:hover:bg-transparent disabled:opacity-60 [&_svg]:size-4 [&_svg]:text-muted-foreground"
+      aria-current={selected ? "page" : undefined}
+      className={cn(
+        "flex h-8 w-full items-center gap-2.5 rounded-md px-2.5 text-[13px] text-foreground/90 hover:bg-secondary disabled:hover:bg-transparent disabled:opacity-60 [&_svg]:size-4 [&_svg]:text-muted-foreground",
+        selected && "bg-secondary text-foreground",
+      )}
     >
       {icon}
       {label}
@@ -18,13 +33,14 @@ function NavItem({ icon, label, onClick }: { icon: ReactNode; label: string; onC
 }
 
 export function Sidebar() {
-  const create = useAgents((s) => s.create);
+  const startNew = useAgents((s) => s.startNew);
+  const onNew = useAgents((s) => !s.active && !s.opening);
   return (
     <aside className="flex w-64 shrink-0 flex-col border-r border-border bg-sidebar">
       {/* Leaves room for the macOS traffic lights. */}
       <div className="app-drag h-12 shrink-0" />
       <nav className="flex flex-col gap-0.5 px-2">
-        <NavItem icon={<IconMessagePlus />} label="New session" onClick={() => void create()} />
+        <NavItem icon={<IconPlus />} label="New" selected={onNew} onClick={() => startNew()} />
         <NavItem icon={<IconSearch />} label="Search" />
       </nav>
       <div className="mt-5 px-4 pb-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">

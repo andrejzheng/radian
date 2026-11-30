@@ -5,8 +5,8 @@ import { isDeepStrictEqual } from "node:util";
 import type { SessionList, SessionSummary } from "../../shared/contracts";
 import { parseSessionFile } from "./parse";
 
-/** What the index knows; the caller adds the home directory. */
-export type IndexedSessions = Omit<SessionList, "home">;
+/** What the index knows; the caller adds the home and scratch directories. */
+export type IndexedSessions = Omit<SessionList, "home" | "scratchRoot">;
 
 const MAX_DIRECTORY_DEPTH = 3;
 const REFRESH_DELAY_MS = 250;

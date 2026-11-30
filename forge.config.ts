@@ -2,12 +2,21 @@ import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { FuseV1Options, FuseVersion } from "@electron/fuses";
 import { MakerZIP } from "@electron-forge/maker-zip";
+import { AutoUnpackNativesPlugin } from "@electron-forge/plugin-auto-unpack-natives";
 import { FusesPlugin } from "@electron-forge/plugin-fuses";
 import { VitePlugin } from "@electron-forge/plugin-vite";
 import type { ForgeConfig } from "@electron-forge/shared-types";
 
 const config: ForgeConfig = {
-  packagerConfig: { asar: true },
+  packagerConfig: {
+    // node-pty launches its macOS spawn-helper by filesystem path, alongside the native addon.
+    asar: { unpackDir: "node_modules/node-pty" },
+    extraResource: [join(__dirname, "src/main/agents/bridge/radian-bridge.js")],
+    // Forge's Vite plugin only copies .vite by default. Native rebuild also needs node-pty's headers.
+    ignore: (file) => !!file && file !== "/package.json" && file !== "/node_modules" &&
+      !["/.vite", "/node_modules/node-pty", "/node_modules/node-addon-api"]
+        .some((directory) => file === directory || file.startsWith(`${directory}/`)),
+  },
   rebuildConfig: {},
   hooks: {
     postPackage: async (_config, result) => {
@@ -29,6 +38,7 @@ const config: ForgeConfig = {
   },
   makers: [new MakerZIP({}, ["darwin"])],
   plugins: [
+    new AutoUnpackNativesPlugin({}),
     new VitePlugin({
       build: [
         { entry: "src/main/main.ts", config: "vite.main.config.mts", target: "main" },

@@ -1,6 +1,6 @@
 # Radian 架构
 
-本文记录 Radian 当前的架构和已定决策。对应的 pi 版本是 1.5.2（`@earendil-works/pi-coding-agent`），协议细节以所装 pi 版本附带的文档为准。
+本文记录 Radian 当前的架构和已定决策。最低支持 pi 1.0.0（`@earendil-works/pi-coding-agent`），按 1.7.0 的文档编写；协议细节以所装 pi 版本附带的文档为准。
 
 ## 定位
 
@@ -89,12 +89,29 @@ pi --mode rpc（用户安装的 pi）
 1. **一轮工作的结束以 `agent_settled` 为准**，不是 `agent_end`。
 2. **命令返回成功只代表 pi 收下了。** 模型调用失败和中止都从事件流里看，不会有第二个响应。
 3. **运行中发消息**要用 `steer`、`follow_up`，或者 `prompt` 带上 `streamingBehavior`，否则会报错。
+   - Radian 每次 `prompt` 都带上 `streamingBehavior`（默认 steer，⌥↵ 为 followUp，和 TUI 一致）。pi 空闲时会忽略它，这样刚发出一条、界面还没收到"开始运行"时再发，也不会被拒。
+   - **停止前先清空队列**：`abort` 之后 pi 仍会继续发送队列里的消息，所以 Radian 按停止时先 `clear_queue`，把排队的文字放回输入框（和 TUI 的 Esc 一样）。队列卡片上的"Edit"也是 `clear_queue`，对应 TUI 的 ⌥↑。
+   - pi 的队列只返回文字，排队消息里附带的图片在取回时会丢失。
 4. **同一个会话被两边同时写**：pi 打开会话时把文件读进内存，之后每条新记录追加到文件末尾，没有文件锁。TUI 和 Radian 同时用一个会话时，文件不会坏，但会话树上会各自长出一条分支，谁都看不到对方的消息。Radian 的做法：
    - **按记录 id 判断外部写入**：监听自己打开的会话文件。变化时先读出新增记录的 id，再用 `get_entries` 问自己的 pi 知道哪些记录；文件里有、而自己的 pi 不知道的，就是别人写的。先读文件再问 pi，这个顺序保证自己刚写的记录不会被误判。
    - **空闲时原地重新加载**：重启 pi 加载同一个会话文件，agentId 不变（草稿和选中状态都保留），对话流换成最新内容，并提示"已重新加载"。
    - **运行中先提示，这一轮结束后再重新加载。**两边在这期间各自写下的内容，都作为分支留在会话文件里；分支导航是第二阶段的功能。
    - **限制**：只能保护 Radian 这一侧。Radian 写入时，TUI 那边不会察觉，仍然停留在旧状态。
-5. **登录和凭据完全交给 pi**，Radian 不存 API key。
+5. **手动压缩只在空闲时提供**：pi 的 `compact` 会先中止正在运行的一轮。`/compact [说明]` 是 TUI 内置命令，RPC 的 `prompt` 不认，所以 Radian 在输入框里识别它，改用 `compact` 命令执行。压缩成功后 `get_session_stats` 的上下文用量是 null，要等下一次回复才重新计数，面板照实显示。
+6. **分支切换靠 Radian 自带的桥接扩展**：pi 的 RPC 只能读树（`get_tree`），不能切换当前分支；TUI 的 `/tree` 用的是只有扩展能调用的 `ctx.navigateTree`。所以 Radian 启动 pi 时加上 `-e radian-bridge.js`，这个扩展只注册一个内部命令 `radian-navigate`，结果用 `setStatus("radian-bridge", …)` 回传，主进程消费掉，不显示给用户。
+   - 每次切换前用 `get_commands` 确认桥接命令确实加载了（按路径核对）。没加载时绝不发送 `/radian-navigate …`，否则这段文字会被当成普通消息发给模型。
+   - 界面：用户消息下方的 ‹ 1/2 › 在"同一处发出的不同版本"之间切换，切到该版本最新的位置；铅笔按钮编辑消息：回到这条消息之前，原文放回输入框，发出后成为新的版本。
+   - 会话树总览（标题栏按钮）：按用户轮次显示整棵树，只在分叉处缩进，当前分支实心标出。选中一轮可以"在这条回复之后继续"或"编辑这条消息"，并可勾选"给离开的分支生成摘要"（调用模型，可填说明）。‹ › 快速切换不生成摘要。
+   - 不生成摘要的切换只改 pi 内存里的位置，不写文件；下一条消息发出前 pi 重启就会回到文件末尾的分支（TUI 也一样）。所以这期间 Radian 不做空闲回收。
+   - pi 官方加上对应的 RPC 命令后，删掉桥接扩展。
+7. **登录和凭据完全交给 pi**，Radian 不存 API key。
+8. **新建对话先有界面、后起 pi**：侧栏 New 和项目行的 + 打开 New 界面，选文件夹（最近的项目、Open folder…、No folder）、模型和思考程度，发出第一条消息时才启动 pi。
+   - No folder 和 Claude Code 一样，每个会话在 `<userData>/scratch/scratch-YYYY-MM-DD-xxxxxx` 得到一个新的空目录，发送时才创建；侧栏把这些会话归到一组 "No folder"。
+   - 默认模型和思考程度直接读 pi 的用户级 settings.json（`defaultProvider`/`defaultModel`/`defaultThinkingLevel`、`modelThinkingLevels`），不起 pi。项目级 `.pi/settings.json` 要先信任项目才生效，所以不读，这里只是预览：用户不改选择时 Radian 什么都不传，由 pi 自己决定。
+   - 模型和命令列表要靠 pi（模型目录、凭据、扩展都在 pi 里），临时起一个 `pi --mode rpc --no-session` 查询，从不借用别的项目正在运行的 pi。
+   - 用户改了模型或思考程度：pi 启动、会话已显示后，用 `set_model`/`set_thinking_level` 应用（不用 `--model`，它是模糊匹配，还把 `:` 当思考程度），应用完之前输入框锁住。第一条消息没发出去（启动失败、模型应用失败、模型不能看图）时草稿不丢：用户还在就留在原处，离开了就带着原文件夹回到 New 界面；New 上已有别的草稿时单独列出，绝不合并到另一个项目的草稿里。
+9. **`/` 菜单**：列出 `get_commands` 返回的扩展命令、提示词模板和 skill，选中后填入 `/名称 `，发出由 pi 执行。pi TUI 的内置命令走 RPC 不生效，只列 Radian 自己能执行的：`/compact`、`/name`（`set_session_name`）、`/model`、`/thinking`、`/new`、`/login`；pi 有同名命令时让给 pi。桥接扩展的内部命令不显示。New 界面只列用户级命令。
+10. **`@` 文件提示照搬 pi 编辑器的规则**（pi-tui autocomplete）：用 pi 自己装的 `fd`（`~/.pi/agent/bin/fd`，遵守 .gitignore），当前目录一层加递归模糊搜索，按文件名打分取前 20；输入里带 `/` 就在那个目录下找。发出去仍是纯文本 `@路径`，模型自己用工具读文件。fd 路径在启动时找一次（读登录 shell 环境很慢）；结果只在和当前输入一致时显示，搜索中 Enter 不发送。
 
 ## Renderer
 
@@ -134,20 +151,24 @@ pi --mode rpc（用户安装的 pi）
 
 ## 分阶段计划
 
-1. **最小可用**：找到 pi 并检查版本 ✅、会话列表（读磁盘）✅、打开或新建会话 ✅、流式对话 ✅、中止 ✅、插话 ✅、切换模型和思考程度 ✅。TUI 双写检测 ✅。还差：追加（follow-up）、图片消息。
-2. **第二阶段**：分支树和分叉、扩展弹窗和状态栏、工具调用的 diff 视图、token 和费用统计、手动压缩。
+1. **最小可用** ✅：找到 pi 并检查版本、会话列表（读磁盘）、打开或新建会话、流式对话、中止、插话、追加（follow-up）、图片消息、切换模型和思考程度、TUI 双写检测。
+2. **第二阶段**：扩展弹窗和状态栏 ✅、token 和费用统计 ✅、手动压缩 ✅、分支切换和编辑消息 ✅。工具调用的 diff 视图 ✅（`@pierre/diffs`：编辑用 pi 结果里的 `patch`，运行中或失败时用参数里的替换，写入显示文件内容）。会话树总览和切换时生成摘要 ✅。
 3. **第三阶段**：内置终端、用 git worktree 并行跑多个会话。
 
 ## 待确认
 
-- **登录**：RPC 模式下 TUI 内置命令不可用，`/login` 这类订阅登录流程可能没法在 GUI 里完成，要查 pi 的认证文档。
-- **最低支持的 pi 版本**：要在第一阶段定下来。
+- ~~**登录**~~：已定。pi 的 RPC 没有登录命令，公开入口只有 `pi auth login <服务商> [--api-key | --no-browser]`（pi 1.5.1 起才有），而且它要求真实终端。Radian 用 node-pty 开一个伪终端运行这个官方命令，界面用 xterm.js 显示：浏览器登录、不用浏览器的设备码/复制码登录（"Sign in with a code instead"）、粘贴 API key。pi 低于 1.5.1 时对话照常可用，只有登录提示需要升级 pi 或改用 TUI 的 `/login`。
+  - 和 `/login` 的差别：`pi auth login` 不加载扩展，所以由扩展提供登录的服务商不列出（仍可手动输入 id）；登录 Radius 时它会不经询问改写全局 mcp.json 里的 Radius MCP 配置，界面在 Radius 一行注明。pi 退出码为 0 只说明凭据已保存，模型目录刷新失败时它只在终端里提示，所以界面只说"已保存登录"，终端输出在结束后保留。
+  - 服务商列表由桥接扩展的内部命令 `radian-providers` 提供（只用扩展的公开接口：`modelRegistry.getAll/getProvider/getProviderAuthStatus`）；没有打开的会话时，临时起一个 `pi --mode rpc --no-session` 查询后关闭。
+  - 界面只能启动 `pi auth login`，不能运行任意命令；服务商 id、方式、终端尺寸和输入都在主进程严格校验。凭据由 pi 写入它自己的 auth.json，Radian 不读不存。
+  - 入口：模型选择菜单底部"Sign in to a provider…"、输入框的 `/login`。node-pty 以后也给第三阶段的内置终端用。
+- ~~**最低支持的 pi 版本**~~：已定为 1.0.0。`pnpm probe:pi <pi 的 dist/cli.js>`（scripts/probe-pi.mjs）用本地模拟模型、临时配置目录，把 Radian 用到的 RPC 功能逐项跑一遍：启动、模型列表、运行和事件、图片、工具调用、插话/追加/清空队列/中止、用量统计、`get_entries`、桥接扩展加载和切换分支、扩展对话框、压缩。1.0.0 和 1.7.0 全部通过；1.0.0 的 `agent_settled` 没有 `aborted` 字段（1.1.0 才加），Radian 不依赖它。1.0.0 之前的版本没有测。pi 发新版时重跑一次。
 - **会话很多时的索引性能**：先做全量扫描，慢了再加缓存。
 
 ## 参考
 
-- [RPC 模式](https://unpkg.com/@earendil-works/pi-coding-agent@1.5.2/docs/rpc.md)
-- [RPC 命令](https://unpkg.com/@earendil-works/pi-coding-agent@1.5.2/docs/rpc-commands.md)
-- [RPC 扩展 UI](https://unpkg.com/@earendil-works/pi-coding-agent@1.5.2/docs/rpc-extension-ui.md)
-- [事件流](https://unpkg.com/@earendil-works/pi-coding-agent@1.5.2/docs/json.md)
-- [会话文件格式](https://unpkg.com/@earendil-works/pi-coding-agent@1.5.2/docs/session-format.md)
+- [RPC 模式](https://unpkg.com/@earendil-works/pi-coding-agent@1.7.0/docs/rpc.md)
+- [RPC 命令](https://unpkg.com/@earendil-works/pi-coding-agent@1.7.0/docs/rpc-commands.md)
+- [RPC 扩展 UI](https://unpkg.com/@earendil-works/pi-coding-agent@1.7.0/docs/rpc-extension-ui.md)
+- [事件流](https://unpkg.com/@earendil-works/pi-coding-agent@1.7.0/docs/json.md)
+- [会话文件格式](https://unpkg.com/@earendil-works/pi-coding-agent@1.7.0/docs/session-format.md)

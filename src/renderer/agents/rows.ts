@@ -16,7 +16,8 @@ export type Step =
   | { kind: "thinking"; text: string; streaming?: boolean };
 
 export type Row = { key: string } & (
-  | { kind: "message"; message: AgentMessage }
+  /** `index` is the message's position in `view.messages`. */
+  | { kind: "message"; message: AgentMessage; index: number }
   | { kind: "text"; text: string; streaming: boolean }
   | { kind: "activity"; steps: Step[] }
   | { kind: "stopped"; error?: string }
@@ -94,7 +95,7 @@ export function buildRows(view: AgentView): Row[] {
         if (!(message as CustomMessage).display) return;
     }
     flush();
-    rows.push({ kind: "message", key, message });
+    rows.push({ kind: "message", key, message, index });
   });
   if (view.streaming) assistant(view.streaming, "live", true);
   flush();

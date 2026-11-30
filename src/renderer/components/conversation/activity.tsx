@@ -1,10 +1,41 @@
 import { IconAlertCircle, IconChevronRight, IconLoader2 } from "@tabler/icons-react";
-import { useEffect, useState } from "react";
+import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import type { ToolCall, ToolResult } from "../../../shared/pi";
+import { fileChange, type FileChange } from "@/agents/file-changes";
 import type { Step } from "@/agents/rows";
 import { cn } from "@/utils/cn";
 
 const MAX_LINES = 40;
+const DiffView = lazy(() => import("./diff-view"));
+
+/** Shows `fallback` if the diff cannot be rendered (an unusual patch), instead of blanking the window. */
+class DiffBoundary extends Component<{ fallback: ReactNode; children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  componentDidCatch(error: unknown) {
+    console.warn("[diff] could not render a file change:", error);
+  }
+  render() {
+    return this.state.failed ? this.props.fallback : this.props.children;
+  }
+}
+
+function changeOf(step: Step): FileChange | undefined {
+  return step.kind === "tool" ? fileChange(step.call, step.result, step.state === "error") : undefined;
+}
+
+/** "+3 −1", green and red like the diff itself. */
+function LineCounts({ change }: { change: FileChange }) {
+  return (
+    <span className="shrink-0 text-[11px] tabular-nums">
+      {change.added > 0 && <span className="text-diff-added">+{change.added}</span>}
+      {change.added > 0 && change.removed > 0 && " "}
+      {change.removed > 0 && <span className="text-diff-removed">−{change.removed}</span>}
+    </span>
+  );
+}
 
 
 type Verb = { past: string; present: string; noun: [string, string] };
@@ -117,6 +148,22 @@ function Output({ text, error }: { text: string; error?: boolean }) {
 function StepDetail({ step }: { step: Step }) {
   if (step.kind === "thinking")
     return <div className="px-3 py-2 text-[13px] leading-relaxed whitespace-pre-wrap text-muted-foreground">{step.text}</div>;
+  const change = changeOf(step);
+  if (change) {
+    const failure = step.state === "error" ? resultText(step.result) : "";
+    return (
+      <>
+        {failure && <Output text={failure} error />}
+        <div className="max-h-[480px] overflow-auto">
+          <DiffBoundary fallback={<Output text={resultText(step.result) || JSON.stringify(step.call.arguments ?? {}, null, 2)} />}>
+            <Suspense fallback={<p className="px-3 py-2 text-[12px] text-muted-foreground">Loading diff…</p>}>
+              <DiffView change={change} />
+            </Suspense>
+          </DiffBoundary>
+        </div>
+      </>
+    );
+  }
   const command = step.call.arguments?.command;
   const args = typeof command === "string" ? `$ ${command}` : JSON.stringify(step.call.arguments ?? {}, null, 2);
   const text = resultText(step.result);
@@ -142,6 +189,7 @@ function StepRow({ step }: { step: Step }) {
   const [open, setOpen] = useState(false);
   const live = step.kind === "tool" ? step.state === "running" || step.state === "pending" : !!step.streaming;
   const failed = step.kind === "tool" && step.state === "error";
+  const change = changeOf(step);
   if (step.kind === "thinking" && !step.text.trim()) return null;
   return (
     <div>
@@ -154,6 +202,7 @@ function StepRow({ step }: { step: Step }) {
         <span className={cn("min-w-0 flex-1 truncate", failed ? "text-destructive" : "text-foreground/80")}>
           {stepLabel(step, live)}
         </span>
+        {change && !failed && <LineCounts change={change} />}
         {step.kind === "tool" && step.durationMs !== undefined && !live && (
           <span className="text-[11px] text-muted-foreground tabular-nums">{elapsed(step.durationMs)}</span>
         )}

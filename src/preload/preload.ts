@@ -1,9 +1,24 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
-import { IPC, type AgentEventBatch, type RadianApi, type SessionList } from "../shared/contracts";
+import { IPC, type AgentEventBatch, type LoginTerminalEvent, type RadianApi, type SessionList } from "../shared/contracts";
 
 const api: RadianApi = {
   pi: {
     status: () => ipcRenderer.invoke(IPC.piStatus),
+  },
+  login: {
+    providers: () => ipcRenderer.invoke(IPC.loginProviders),
+    start: (input) => ipcRenderer.invoke(IPC.loginStart, input),
+    write: (input) => ipcRenderer.invoke(IPC.loginWrite, input),
+    resize: (input) => ipcRenderer.invoke(IPC.loginResize, input),
+    stop: (input) => ipcRenderer.invoke(IPC.loginStop, input),
+    onTerminal(callback) {
+      const listener = (_event: IpcRendererEvent, value: LoginTerminalEvent) => callback(value);
+      ipcRenderer.on(IPC.loginTerminal, listener);
+      return () => { ipcRenderer.removeListener(IPC.loginTerminal, listener); };
+    },
+  },
+  files: {
+    search: (input) => ipcRenderer.invoke(IPC.filesSearch, input),
   },
   sessions: {
     list: () => ipcRenderer.invoke(IPC.sessionsList),
@@ -19,7 +34,16 @@ const api: RadianApi = {
     pickDirectory: () => ipcRenderer.invoke(IPC.agentsPickDirectory),
     prompt: (input) => ipcRenderer.invoke(IPC.agentsPrompt, input),
     abort: (input) => ipcRenderer.invoke(IPC.agentsAbort, input),
+    dequeue: (input) => ipcRenderer.invoke(IPC.agentsDequeue, input),
+    stats: (input) => ipcRenderer.invoke(IPC.agentsStats, input),
+    compact: (input) => ipcRenderer.invoke(IPC.agentsCompact, input),
+    tree: (input) => ipcRenderer.invoke(IPC.agentsTree, input),
+    navigate: (input) => ipcRenderer.invoke(IPC.agentsNavigate, input),
     models: (input) => ipcRenderer.invoke(IPC.agentsModels, input),
+    startupDefaults: () => ipcRenderer.invoke(IPC.agentsStartupDefaults),
+    startupCatalog: () => ipcRenderer.invoke(IPC.agentsStartupCatalog),
+    commands: (input) => ipcRenderer.invoke(IPC.agentsCommands, input),
+    setSessionName: (input) => ipcRenderer.invoke(IPC.agentsSetSessionName, input),
     setModel: (input) => ipcRenderer.invoke(IPC.agentsSetModel, input),
     setThinkingLevel: (input) => ipcRenderer.invoke(IPC.agentsSetThinkingLevel, input),
     answerDialog: (input) => ipcRenderer.invoke(IPC.agentsAnswerDialog, input),

@@ -1,5 +1,5 @@
-import { builtinModules } from 'node:module';
-import { defineConfig } from 'vite';
+import { builtinModules } from "node:module";
+import { defineConfig } from "vite";
 
 export default defineConfig({
   build: {
@@ -7,6 +7,7 @@ export default defineConfig({
       external: [
         ...builtinModules,
         ...builtinModules.map((module) => `node:${module}`),
+        "node-pty",
       ],
     },
   },

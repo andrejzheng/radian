@@ -1,7 +1,12 @@
 import type { AgentMessage, PiEvent, PiModel } from "./pi";
 
-/** Oldest pi release whose RPC protocol Radian was written against. */
-export const MIN_PI_VERSION = "1.5.2";
+/**
+ * Oldest pi release Radian supports. Checked with `pnpm probe:pi` (scripts/probe-pi.mjs), which runs
+ * every RPC feature Radian uses against a given pi; 1.0.0 passes all of them.
+ */
+export const MIN_PI_VERSION = "1.0.0";
+/** `pi auth login`, which signing in from Radian runs, arrived in pi 1.5.1. */
+export const MIN_LOGIN_PI_VERSION = "1.5.1";
 
 /** Newest pi session file format Radian understands. Newer files are listed read-only. */
 export const MAX_SESSION_VERSION = 3;
@@ -41,6 +46,8 @@ export interface SessionList {
   root: string;
   /** The user's home directory, so paths can be shown relative to `~`. */
   home: string;
+  /** Where sessions started without a folder get their own directory; these group as "No folder". */
+  scratchRoot: string;
   /** Sorted by updatedAt, newest first. */
   sessions: SessionSummary[];
 }
@@ -113,6 +120,138 @@ export interface ModelChoices {
   thinkingLevels: string[];
 }
 
+/** The model and thinking level a new session starts with, read from pi's user settings without starting pi. */
+export interface StartupDefaults {
+  /** Absent when settings name no model and pi picks one; `provider` may be left out too. */
+  model?: { provider?: string; id: string };
+  thinkingLevel: string;
+  /** Per-model startup thinking levels keyed by `provider/id`, which win over `thinkingLevel`. */
+  modelThinkingLevels: Record<string, string>;
+}
+
+/** A model a new session can start with, with the thinking levels pi offers for it (none without reasoning). */
+export interface StartupModel extends PiModel {
+  thinkingLevels: string[];
+}
+
+/** A command pi runs when a prompt starts with `/name` (`get_commands`): extension commands, prompt templates and skills. */
+export interface PiCommand {
+  name: string;
+  description?: string;
+  source: "extension" | "prompt" | "skill";
+}
+
+/** What a new session can use before pi runs for it: its models and the commands pi would offer. */
+export interface StartupCatalog {
+  models: StartupModel[];
+  commands: PiCommand[];
+}
+
+/** A file or folder offered for `@`, as pi's editor would show it. */
+export interface FileSuggestion {
+  /** Relative to the session's folder, or as typed (`~/…`, `/…`) for a search inside another directory. */
+  path: string;
+  isDirectory: boolean;
+}
+
+/** An image sent with a prompt; pi resizes it to what the model accepts. */
+export interface PromptImage {
+  /** Base64 without a data: prefix. */
+  data: string;
+  mimeType: PromptImageType;
+}
+
+export const PROMPT_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const;
+export type PromptImageType = (typeof PROMPT_IMAGE_TYPES)[number];
+export const MAX_PROMPT_IMAGES = 10;
+/** Per image, in base64 characters (about 15 MB of image data). */
+export const MAX_PROMPT_IMAGE_LENGTH = 20 * 1024 * 1024;
+
+/**
+ * Text of messages pi had queued. Images attached to queued messages are not returned by pi,
+ * so they are lost when a queue is taken back.
+ */
+export interface QueuedMessages {
+  steering: string[];
+  followUp: string[];
+}
+
+export interface SessionStats {
+  userMessages: number;
+  assistantMessages: number;
+  toolCalls: number;
+  /** Across the whole session, including compaction and branch summaries. */
+  tokens: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number };
+  /** In the provider's currency units (usually USD). */
+  cost: number;
+  /**
+   * The context pi would send next. Absent without a model; `tokens` and `percent` are null right
+   * after compaction until the next reply reports real usage.
+   */
+  context?: { tokens: number | null; window: number; percent: number | null };
+}
+
+export interface CompactResult {
+  tokensBefore: number;
+  /** pi's estimate for the rebuilt context, not a provider count. */
+  estimatedTokensAfter?: number;
+}
+
+/** What comes back into the composer when navigation rewinds to before a message. */
+export interface NavigateResult {
+  editorText?: string;
+  editorImages?: PromptImage[];
+}
+
+/** One session entry, reduced to what a tree view needs. */
+export interface TreeEntry {
+  id: string;
+  parentId: string | null;
+  kind: "user" | "assistant" | "tool" | "custom" | "branchSummary" | "compaction" | "other";
+  /** Text, whitespace collapsed, at most 200 characters: user, assistant, custom and summary entries. */
+  preview?: string;
+  /** True when a user or custom message also carried images. */
+  hasImages?: boolean;
+  /** ISO 8601. */
+  timestamp: string;
+  /** Label pi attached to the entry, if any. */
+  label?: string;
+}
+
+export interface SessionTree {
+  /** Current position; null for an empty session. */
+  leafId: string | null;
+  /** In append order, so every parent comes before its children. */
+  entries: TreeEntry[];
+}
+
+/** A provider pi can sign in to, as `pi auth login` sees it. */
+export interface LoginProvider {
+  id: string;
+  name: string;
+  /** "account" signs in with the provider (browser, device code); "apiKey" asks for a key. */
+  methods: ("account" | "apiKey")[];
+  /** Whether pi already has working credentials for it, and where they come from. */
+  configured: boolean;
+  source?: string;
+}
+
+/** How `pi auth login` signs in: "noBrowser" passes `--no-browser` (device code or copy-code). */
+export type LoginMethod = "account" | "noBrowser" | "apiKey";
+
+/** Output of the login terminal, pushed from main. */
+export type LoginTerminalEvent =
+  | { type: "data"; terminalId: string; data: string }
+  /** `exitCode` 0 means pi saved the credentials. */
+  | { type: "exit"; terminalId: string; exitCode: number | null };
+
+/** What Stop took back from pi's queue, also when the abort itself then failed. */
+export interface StopResult {
+  queued: QueuedMessages;
+  /** Set when the queue was cleared but pi did not acknowledge the abort. */
+  error?: string;
+}
+
 /** Host-level changes Radian adds next to pi's own session events. */
 export type HostEvent =
   | { type: "host_status"; status: AgentStatus; exitReason?: string }
@@ -134,6 +273,8 @@ export type HostEvent =
    * `reloadPending` is true while a run is still going; Radian reloads once it settles.
    */
   | { type: "host_external_change"; reloadPending: boolean }
+  /** The active branch moved (navigate); replaces the conversation. */
+  | { type: "host_navigated"; messages: AgentMessage[]; leafId: string | null }
   /** pi was restarted on the same session file to pick up outside changes; replaces the conversation. */
   | {
       type: "host_reloaded";
@@ -149,6 +290,7 @@ export interface AgentEventBatch {
 export const IPC = {
   piStatus: "pi:status",
   sessionsList: "sessions:list",
+  filesSearch: "files:search",
   /** Main → renderer push carrying a full SessionList. */
   sessionsChanged: "sessions:changed",
   agentsOpen: "agents:open",
@@ -156,11 +298,27 @@ export const IPC = {
   agentsPickDirectory: "agents:pick-directory",
   agentsPrompt: "agents:prompt",
   agentsAbort: "agents:abort",
+  agentsDequeue: "agents:dequeue",
+  agentsTree: "agents:tree",
+  agentsNavigate: "agents:navigate",
+  agentsStats: "agents:stats",
+  agentsCompact: "agents:compact",
   agentsModels: "agents:models",
+  agentsStartupDefaults: "agents:startup-defaults",
+  agentsStartupCatalog: "agents:startup-catalog",
+  agentsCommands: "agents:commands",
+  agentsSetSessionName: "agents:set-session-name",
   agentsSetModel: "agents:set-model",
   agentsSetThinkingLevel: "agents:set-thinking-level",
   agentsAnswerDialog: "agents:answer-dialog",
   agentsClose: "agents:close",
+  loginProviders: "login:providers",
+  loginStart: "login:start",
+  loginWrite: "login:write",
+  loginResize: "login:resize",
+  loginStop: "login:stop",
+  /** Main → renderer push carrying a LoginTerminalEvent. */
+  loginTerminal: "login:terminal",
   /** Main → renderer push carrying an AgentEventBatch. */
   agentsEvents: "agents:events",
 } as const;
@@ -168,6 +326,25 @@ export const IPC = {
 export interface RadianApi {
   pi: {
     status(): Promise<Result<PiStatus>>;
+  };
+  /**
+   * Signing in runs pi's own `pi auth login <provider>` in a terminal Radian shows: pi has no login over
+   * RPC and its login needs a real terminal. Radian never sees or stores the credentials.
+   */
+  login: {
+    providers(): Promise<Result<LoginProvider[]>>;
+    /** Starts `pi auth login <provider>` (with `--api-key` or `--no-browser` per method) in a pseudo-terminal. */
+    start(input: { provider: string; method: LoginMethod; cols: number; rows: number }): Promise<Result<{ terminalId: string }>>;
+    write(input: { terminalId: string; data: string }): Promise<Result<null>>;
+    resize(input: { terminalId: string; cols: number; rows: number }): Promise<Result<null>>;
+    /** Ends the login process if it is still running. */
+    stop(input: { terminalId: string }): Promise<Result<null>>;
+    /** Returns an unsubscribe function. */
+    onTerminal(callback: (event: LoginTerminalEvent) => void): () => void;
+  };
+  files: {
+    /** `@` suggestions in a folder; fails when no `fd` is installed (pi installs one on first run). */
+    search(input: { cwd: string; query: string }): Promise<Result<FileSuggestion[]>>;
   };
   sessions: {
     list(): Promise<Result<SessionList>>;
@@ -177,18 +354,55 @@ export interface RadianApi {
   agents: {
     /** Opens a saved session, reusing its process when one is already running. */
     open(input: { file: string }): Promise<Result<AgentSnapshot>>;
-    /** Starts a new session in a working directory. */
-    create(input: { cwd: string }): Promise<Result<AgentSnapshot>>;
+    /** Starts a new session in a working directory, or in a new empty one under `scratchRoot` without `cwd`. */
+    create(input: { cwd?: string }): Promise<Result<AgentSnapshot>>;
     /** Native folder picker; undefined when cancelled. */
     pickDirectory(): Promise<Result<string | undefined>>;
-    /** While running, `streamingBehavior` is required (pi rejects it otherwise). */
+    /**
+     * While running, `streamingBehavior` is required (pi rejects it otherwise); when idle pi ignores it.
+     * `message` may be empty only when images are attached.
+     */
     prompt(input: {
       agentId: string;
       message: string;
       streamingBehavior?: "steer" | "followUp";
+      images?: PromptImage[];
     }): Promise<Result<{ disposition: "started" | "queued" | "handled" }>>;
-    abort(input: { agentId: string }): Promise<Result<null>>;
+    /**
+     * Stops the run. pi would still deliver queued messages after an abort, so the queue is cleared
+     * first and its text returned for the composer, like Esc in the pi terminal app.
+     */
+    abort(input: { agentId: string }): Promise<Result<StopResult>>;
+    /** Token, cost and context-window figures for the session (`get_session_stats`). */
+    stats(input: { agentId: string }): Promise<Result<SessionStats>>;
+    /**
+     * Summarizes earlier context to free the context window. pi aborts a running turn first, so the
+     * renderer only offers it while idle. Waits as long as the summary takes.
+     */
+    compact(input: { agentId: string; instructions?: string }): Promise<Result<CompactResult>>;
+    /** The session's entries as a tree, without message bodies (`get_tree`). */
+    tree(input: { agentId: string }): Promise<Result<SessionTree>>;
+    /**
+     * Moves the active branch, like `/tree` in the pi terminal app. Targeting a user message continues
+     * from just before it and returns its text for editing; any other entry continues after it.
+     * With `summarize`, pi first summarizes the branch being left. Only while idle.
+     */
+    navigate(input: {
+      agentId: string;
+      targetId: string;
+      summarize?: boolean;
+      instructions?: string;
+    }): Promise<Result<NavigateResult>>;
+    /** Takes the queued messages back out of pi (`clear_queue`), for editing. */
+    dequeue(input: { agentId: string }): Promise<Result<QueuedMessages>>;
     models(input: { agentId: string }): Promise<Result<ModelChoices>>;
+    /** What a new session would start with, from pi's settings; starts nothing. */
+    startupDefaults(): Promise<Result<StartupDefaults>>;
+    /** Models and commands a new session can use; asks a running pi, or briefly starts one without a session. */
+    startupCatalog(): Promise<Result<StartupCatalog>>;
+    /** Commands pi runs from `/name` in this session (not pi's terminal-only built-ins). */
+    commands(input: { agentId: string }): Promise<Result<PiCommand[]>>;
+    setSessionName(input: { agentId: string; name: string }): Promise<Result<null>>;
     setModel(input: { agentId: string; provider: string; modelId: string }): Promise<Result<null>>;
     setThinkingLevel(input: { agentId: string; level: string }): Promise<Result<null>>;
     /** Fails when the dialog is no longer pending (expired, aborted, or already answered). */
