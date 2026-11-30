@@ -1,3 +1,4 @@
+import { isAbsolute } from "node:path";
 import {
   MAX_PROMPT_IMAGE_LENGTH,
   MAX_PROMPT_IMAGES,
@@ -58,10 +59,21 @@ function readUiAnswer(input: unknown): UiAnswer {
 
 export const agentInput = {
   open: (input: unknown) => readStrings(input, "file"),
-  create: (input: unknown) => readStrings(input, "cwd"),
+  create(input: unknown): { cwd?: string } {
+    const record = readObject(input, ["cwd"]);
+    return record.cwd === undefined ? {} : { cwd: readString(record, "cwd") };
+  },
   agent: (input: unknown) => readStrings(input, "agentId"),
   setModel: (input: unknown) => readStrings(input, "agentId", "provider", "modelId"),
   setThinkingLevel: (input: unknown) => readStrings(input, "agentId", "level"),
+  setSessionName: (input: unknown) => readStrings(input, "agentId", "name"),
+  searchFiles(input: unknown): { cwd: string; query: string } {
+    const record = readObject(input, ["cwd", "query"]);
+    const cwd = readString(record, "cwd");
+    if (!isAbsolute(cwd)) throw new Error('"cwd" must be an absolute path');
+    if (typeof record.query !== "string" || record.query.length > 1000) throw new Error('"query" must be a string');
+    return { cwd, query: record.query };
+  },
   compact(input: unknown): { agentId: string; instructions?: string } {
     const record = readObject(input, ["agentId", "instructions"]);
     const { instructions } = record;
@@ -101,8 +113,9 @@ export const agentInput = {
     const message = images?.length && record.message === "" ? "" : readString(record, "message");
     return { agentId: readString(record, "agentId"), message, streamingBehavior, ...(images ? { images } : {}) };
   },
-  pickDirectory(input: unknown): void {
-    if (input !== undefined) throw new Error("The directory picker does not take any input");
+  /** For commands that take no input. */
+  none(input: unknown): void {
+    if (input !== undefined) throw new Error("This command does not take any input");
   },
 };
 

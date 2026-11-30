@@ -7,7 +7,7 @@ import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEventBatch, SessionSummary, UiAnswer, UiDialog } from "../../shared/contracts";
-import { AgentHost } from "./host";
+import { AgentHost, startupModel } from "./host";
 
 const fixture = fileURLToPath(new URL("./fixtures/fake-pi.mjs", import.meta.url));
 const bridgePath = fileURLToPath(new URL("./bridge/radian-bridge.js", import.meta.url));
@@ -1210,5 +1210,16 @@ describe("AgentHost", () => {
     expect(start).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
     expect(events().map((event) => event.type)).not.toContain("host_reloaded");
+  });
+});
+
+describe("startupModel", () => {
+  const base = { id: "m", name: "M", provider: "p", contextWindow: 1, input: ["text"] };
+  it("offers the levels pi offers: standard ones unless hidden, xhigh and max only when mapped", () => {
+    expect(startupModel({ ...base, reasoning: true }).thinkingLevels).toEqual(["off", "minimal", "low", "medium", "high"]);
+    expect(startupModel({
+      ...base, reasoning: true, thinkingLevelMap: { minimal: null, low: "low", medium: null, high: "high", max: "max" },
+    }).thinkingLevels).toEqual(["off", "low", "high", "max"]);
+    expect(startupModel({ ...base, reasoning: false, thinkingLevelMap: { max: "max" } }).thinkingLevels).toEqual([]);
   });
 });

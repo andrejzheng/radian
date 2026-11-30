@@ -15,6 +15,9 @@ import type {
   NavigateResult,
   QueuedMessages,
   SessionStats,
+  StartupModel,
+  StartupCatalog,
+  PiCommand,
   SessionTree,
   StopResult,
   UiAnswer,
@@ -92,6 +95,46 @@ async function requireDirectory(cwd: string): Promise<void> {
 function publicModel({ id, name, provider, reasoning, contextWindow, input }: PiModel): PiModel {
   // Configured models may contain provider headers that the renderer does not need.
   return { id, name, provider, reasoning, contextWindow, input: Array.isArray(input) ? input : ["text"] };
+}
+
+interface RpcCommand {
+  name: string;
+  description?: string;
+  source: PiCommand["source"];
+  /** `user`, `project` or `temporary` (docs/rpc-commands.md#get_commands). */
+  scope?: string;
+}
+
+/** Commands the Radian bridge registers for its own use; never offered to the user. */
+const BRIDGE_COMMANDS = new Set([NAVIGATE_COMMAND, PROVIDERS_COMMAND, REFRESH_MODELS_COMMAND]);
+
+async function listCommands(rpc: RpcClient): Promise<RpcCommand[]> {
+  const { commands } = await rpc.request<{ commands: (Omit<RpcCommand, "scope"> & { sourceInfo?: { scope?: string } })[] }>("get_commands");
+  return commands
+    .filter(({ name }) => !BRIDGE_COMMANDS.has(name))
+    .map(({ name, description, source, sourceInfo }) => ({ name, description, source, scope: sourceInfo?.scope }));
+}
+
+function publicCommand({ name, description, source }: RpcCommand): PiCommand {
+  return { name, ...(description ? { description } : {}), source };
+}
+
+const STANDARD_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high"];
+const OPT_IN_THINKING_LEVELS = ["xhigh", "max"];
+
+/**
+ * The levels pi offers for a model (docs/models.md): a reasoning model has the standard levels
+ * unless its `thinkingLevelMap` hides one with null; `xhigh` and `max` only when the map names them.
+ */
+export function startupModel(model: PiModel & { thinkingLevelMap?: Record<string, unknown> }): StartupModel {
+  const map = model.thinkingLevelMap ?? {};
+  const thinkingLevels = model.reasoning
+    ? [
+        ...STANDARD_THINKING_LEVELS.filter((level) => map[level] !== null),
+        ...OPT_IN_THINKING_LEVELS.filter((level) => typeof map[level] === "string"),
+      ]
+    : [];
+  return { ...publicModel(model), thinkingLevels };
 }
 
 interface PiSessionStats {
@@ -360,7 +403,36 @@ export class AgentHost {
     if (idle) return this.command(idle.id, query);
     const refreshing = [...this.agents.values()].find((agent) => agent.modelRefresh);
     if (refreshing) return this.command(refreshing.id, query);
+    return this.withQueryProcess(query);
+  }
 
+  /**
+   * Models and commands a new session can use, from a short-lived pi without a session. It never
+   * asks a running session: that one's project may add models or commands other folders do not
+   * have. Like the startup defaults, this is pi's user-level setup.
+   */
+  async startupCatalog(): Promise<StartupCatalog> {
+    this.requireAvailable();
+    const query = async (rpc: RpcClient): Promise<StartupCatalog> => {
+      const { models } = await rpc.request<{ models: PiModel[] }>("get_available_models");
+      const commands = await listCommands(rpc);
+      return { models: models.map(startupModel), commands: commands.filter((c) => c.scope !== "project").map(publicCommand) };
+    };
+    return this.withQueryProcess(query);
+  }
+
+  async commands(agentId: string): Promise<PiCommand[]> {
+    return this.command(agentId, async (rpc) => (await listCommands(rpc)).map(publicCommand));
+  }
+
+  async setSessionName(agentId: string, name: string): Promise<null> {
+    // pi reports the new name with session_info_changed.
+    await this.command(agentId, (rpc) => rpc.request("set_session_name", { name }));
+    return null;
+  }
+
+  /** Runs a query on a pi started without a session for it, then closes that pi. */
+  private async withQueryProcess<T>(query: (rpc: RpcClient) => Promise<T>): Promise<T> {
     const { path, env } = await this.options.loadRuntime();
     this.requireAvailable();
     const child = this.options.spawn(path, ["--mode", "rpc", "--no-session", "-e", this.options.bridgePath], { cwd: homedir(), env });

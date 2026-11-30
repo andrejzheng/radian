@@ -10,8 +10,9 @@ import { registerIpcHandlers } from "./ipc";
 import { LoginTerminals } from "./login/login-terminals";
 import { locatePi } from "./pi/locator";
 import { userEnvironment } from "./platform/user-env";
-import { SessionIndex } from "./sessions";
+import { SessionIndex, type IndexedSessions } from "./sessions";
 import { readSessionRoot } from "./sessions/root";
+import { readStartupDefaults } from "./pi/settings";
 
 let mainWindow: BrowserWindow | undefined;
 
@@ -89,7 +90,8 @@ else {
     if (process.platform !== "darwin") app.quit();
   });
   void app.whenReady().then(async () => {
-    const withHome = (list: Omit<SessionList, "home">): SessionList => ({ ...list, home: homedir() });
+    const scratchRoot = join(app.getPath("userData"), "scratch");
+    const withHome = (list: IndexedSessions): SessionList => ({ ...list, home: homedir(), scratchRoot });
     const sessions = new SessionIndex(async () => {
       const env = await userEnvironment();
       return readSessionRoot(env, env.HOME || homedir());
@@ -133,7 +135,10 @@ else {
         }
       }).finally(finishQuit);
     });
-    registerIpcHandlers(() => mainWindow, async () => withHome(await sessions.list()), agents, login);
+    registerIpcHandlers(() => mainWindow, async () => withHome(await sessions.list()), agents, login, scratchRoot, async () => {
+      const env = await userEnvironment();
+      return readStartupDefaults(env, env.HOME || homedir());
+    });
     await createWindow();
     app.on("activate", () => {
       if (!quitting && !mainWindow) void createWindow();

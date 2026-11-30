@@ -5,6 +5,7 @@ describe("agent IPC input", () => {
   it("accepts the contract shapes and preserves string values", () => {
     expect(agentInput.open({ file: "/a.jsonl" })).toEqual({ file: "/a.jsonl" });
     expect(agentInput.create({ cwd: "/project" })).toEqual({ cwd: "/project" });
+    expect(agentInput.create({})).toEqual({});
     expect(agentInput.agent({ agentId: "a" })).toEqual({ agentId: "a" });
     expect(agentInput.setModel({ agentId: "a", provider: "p", modelId: "m" })).toEqual({
       agentId: "a", provider: "p", modelId: "m",
@@ -13,7 +14,7 @@ describe("agent IPC input", () => {
     expect(agentInput.prompt({ agentId: "a", message: "  keep spaces\n" })).toEqual({
       agentId: "a", message: "  keep spaces\n", streamingBehavior: undefined,
     });
-    expect(agentInput.pickDirectory(undefined)).toBeUndefined();
+    expect(agentInput.none(undefined)).toBeUndefined();
   });
 
   it.each(["steer", "followUp"])("accepts streaming behavior %s", (streamingBehavior) => {
@@ -40,7 +41,7 @@ describe("agent IPC input", () => {
     expect(() => agentInput.prompt({ agentId: "a", message: {} })).toThrow('"message"');
     expect(() => agentInput.prompt({ agentId: "a", message: "  " })).toThrow('"message"');
     expect(() => agentInput.open({ file: "/a.jsonl", cwd: "/other" })).toThrow("unexpected field");
-    expect(() => agentInput.pickDirectory({})).toThrow("does not take any input");
+    expect(() => agentInput.none({})).toThrow("does not take any input");
   });
 
   it.each([{ value: "" }, { value: "  keep spaces\n" }, { confirmed: false }, { confirmed: true }, { cancelled: true }])(

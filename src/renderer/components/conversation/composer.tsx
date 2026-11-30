@@ -1,97 +1,21 @@
-import { IconArrowUp, IconChevronDown, IconLoader2, IconPencil, IconPhoto, IconPlayerStopFilled } from "@tabler/icons-react";
+import { IconArrowUp, IconLoader2, IconPencil, IconPhoto, IconPlayerStopFilled } from "@tabler/icons-react";
 import { useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from "react";
+import { BUILTIN_COMMANDS, parseSlash, type BuiltinName } from "@/agents/commands";
 import type { AgentView } from "@/agents/reduce";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuItem,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { useLogin } from "@/stores/login";
-import { useAgents, type Attachment } from "@/stores/agents";
+import { usePi } from "@/stores/pi";
+import { NEW_DRAFT, newSessionFolder, useAgents, type Attachment } from "@/stores/agents";
 import { PROMPT_IMAGE_TYPES, type UiWidget } from "../../../shared/contracts";
 import { Attachments } from "./attachments";
+import { runBuiltin, useCommandMenu, usePiCommands } from "./command-menu";
+import { useMentionMenu } from "./mention-menu";
 import { QueuedMessages } from "./queue";
 import { DialogCard } from "./dialog";
+import { FolderPicker } from "./folder-picker";
+import { ModelPicker, StartupModelPicker, StartupThinkingPicker, ThinkingPicker } from "./pickers";
 
 /** Stable empty list, so the selector does not return a new array every render. */
 const NO_ATTACHMENTS: Attachment[] = [];
-
-const pickerClass =
-  "flex h-7 items-center gap-1 rounded-md px-2 text-[12.5px] text-muted-foreground hover:bg-muted hover:text-foreground data-popup-open:bg-muted";
-
-function ModelPicker({ view }: { view: AgentView }) {
-  const { choices, loadChoices, setModel } = useAgents();
-  const agentId = view.agentId;
-  const current = choices[view.agentId];
-  const key = view.model ? `${view.model.provider}/${view.model.id}` : "";
-  const providers = [...new Set(current?.models.map((m) => m.provider) ?? [])];
-  return (
-    <DropdownMenu onOpenChange={(open) => open && void loadChoices(agentId)}>
-      <DropdownMenuTrigger className={pickerClass}>
-        {view.model?.name ?? "No model"}
-        <IconChevronDown className="size-3.5" />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="max-h-96 min-w-64 overflow-y-auto">
-        {!current && <p className="px-2 py-1.5 text-xs text-muted-foreground">Loading models…</p>}
-        <DropdownMenuRadioGroup
-          value={key}
-          onValueChange={(value: string) => {
-            const model = current?.models.find((m) => `${m.provider}/${m.id}` === value);
-            if (model) void setModel(agentId, model.provider, model.id);
-          }}
-        >
-          {providers.map((provider) => (
-            <DropdownMenuGroup key={provider}>
-              <DropdownMenuLabel>{provider}</DropdownMenuLabel>
-              {current?.models
-                .filter((m) => m.provider === provider)
-                .map((m) => (
-                  <DropdownMenuRadioItem key={`${m.provider}/${m.id}`} value={`${m.provider}/${m.id}`}>
-                    {m.name}
-                  </DropdownMenuRadioItem>
-                ))}
-            </DropdownMenuGroup>
-          ))}
-        </DropdownMenuRadioGroup>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={() => useLogin.getState().setOpen(true)}>Sign in to a provider…</DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
-function ThinkingPicker({ view }: { view: AgentView }) {
-  const { choices, loadChoices, setThinkingLevel } = useAgents();
-  const levels = choices[view.agentId]?.thinkingLevels ?? [];
-  if (!view.model?.reasoning) return null;
-  return (
-    <DropdownMenu onOpenChange={(open) => open && void loadChoices(view.agentId)}>
-      <DropdownMenuTrigger className={pickerClass}>
-        Thinking: {view.thinkingLevel ?? "default"}
-        <IconChevronDown className="size-3.5" />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start">
-        <DropdownMenuRadioGroup
-          value={view.thinkingLevel ?? ""}
-          onValueChange={(level: string) => void setThinkingLevel(view.agentId, level)}
-        >
-          {levels.map((level) => (
-            <DropdownMenuRadioItem key={level} value={level}>
-              {level}
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
 
 /** `ctx.ui.setWidget` text blocks, in the order extensions set them. */
 function Widgets({ widgets, placement }: { widgets: Record<string, UiWidget>; placement: UiWidget["placement"] }) {
@@ -113,42 +37,114 @@ function isFileDrag(event: DragEvent) {
 }
 
 export function Composer({ view }: { view?: AgentView }) {
-  const { prompt, abort, dequeue, setDraft, attach, detach, compact, cancelEdit } = useAgents();
+  const { prompt, abort, dequeue, setDraft, attach, detach, compact, cancelEdit, startSession, recoverFirstMessage } =
+    useAgents();
+  // With nothing open, the composer writes the New screen's first message.
+  const piReady = usePi((s) => s.phase === "done" && s.status.state === "ready");
+  const isNew = useAgents((s) => piReady && !view && !s.active && !s.opening);
+  const draftKey = view?.agentId ?? (isNew ? NEW_DRAFT : undefined);
   const editing = useAgents((s) => (view ? s.editing[view.agentId] : undefined));
-  const text = useAgents((s) => (view ? (s.drafts[view.agentId] ?? "") : ""));
-  const attachments = useAgents((s) => (view ? (s.attachments[view.agentId] ?? NO_ATTACHMENTS) : NO_ATTACHMENTS));
-  const setText = (value: string) => view && setDraft(view.agentId, value);
+  const text = useAgents((s) => (draftKey ? (s.drafts[draftKey] ?? "") : ""));
+  const attachments = useAgents((s) => (draftKey ? (s.attachments[draftKey] ?? NO_ATTACHMENTS) : NO_ATTACHMENTS));
+  const setText = (value: string) => draftKey && setDraft(draftKey, value);
   const [sendingFor, setSendingFor] = useState<string>();
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
-  const sending = !!view && sendingFor === view.agentId;
+  const textarea = useRef<HTMLTextAreaElement>(null);
+  const [caret, setCaret] = useState<number>();
+  const sending = !!draftKey && sendingFor === draftKey;
   const running = view?.status === "running";
-  const usable = !!view && view.status !== "exited" && view.status !== "starting" && view.compacting !== "manual";
+  // A session started from New takes nothing until its first message is through.
+  const preparing = useAgents((s) => (view ? s.firstMessage[view.agentId] === "sending" : false));
+  const usable =
+    isNew ||
+    (!!view && view.status !== "exited" && view.status !== "starting" && view.compacting !== "manual" && !preparing);
   const statuses = Object.values(view?.ui.statuses ?? {}).filter(Boolean);
   const imagesBlocked = attachments.length > 0 && !!view?.model && !view.model.input.includes("image");
-  const reading = useAgents((s) => (view ? (s.reading[view.agentId] ?? 0) : 0));
+  const reading = useAgents((s) => (draftKey ? (s.reading[draftKey] ?? 0) : 0));
   const ready = (text.trim() !== "" || attachments.length > 0) && !imagesBlocked && reading === 0;
+  const piCommands = usePiCommands(view);
+  const commandMenu = useCommandMenu({ text, view, onFill: setText, onRun: (name) => void runAndClear(name, "") });
+  // `@` searches the folder pi works in; a No folder session has none until it starts.
+  const newFolder = useAgents((s) => s.newFolder);
+  const cwd = view?.cwd ?? (isNew ? (newSessionFolder(newFolder) ?? undefined) : undefined);
+  const mentionMenu = useMentionMenu({
+    text,
+    caret,
+    cwd,
+    onReplace(start, end, value) {
+      setText(text.slice(0, start) + value + text.slice(end));
+      const at = start + value.length;
+      // After React writes the new value, put the caret right after the mention.
+      requestAnimationFrame(() => {
+        textarea.current?.setSelectionRange(at, at);
+        setCaret(at);
+      });
+    },
+  });
+  const menu = commandMenu.open ? commandMenu : mentionMenu;
+
+  /** Runs a Radian built-in and clears the draft it came from, unless the user kept typing. */
+  async function runAndClear(name: Exclude<BuiltinName, "compact">, args: string) {
+    const key = draftKey;
+    const before = text;
+    if ((await runBuiltin(name, args, view)) && key && useAgents.getState().drafts[key] === before) setDraft(key, "");
+  }
 
   async function send(behavior?: "steer" | "followUp") {
-    const message = text.trim();
-    if (!view || !ready || !usable || sending) return;
+    const key = draftKey;
+    if (!key || !ready || !usable || sending) return;
+    // Taken before anything is awaited, so a second Enter cannot send the same message again.
+    setSendingFor(key);
+    try {
+      await dispatch(text.trim(), behavior);
+    } finally {
+      setSendingFor((current) => (current === key ? undefined : current));
+    }
+  }
+
+  async function dispatch(message: string, behavior?: "steer" | "followUp") {
+    // Radian's built-ins run here; pi's own command of the same name, and anything else, goes to pi.
+    const slash = attachments.length ? undefined : parseSlash(message);
+    let known = piCommands;
+    // A pasted `/name args` never opened the menu, so pi's list may not be loaded yet.
+    if (slash && view && !useAgents.getState().commands[view.agentId]) {
+      await useAgents.getState().loadCommands(view.agentId);
+      known = useAgents.getState().commands[view.agentId] ?? [];
+    }
+    const local = slash && !known.some((c) => c.name === slash.name) ? BUILTIN_COMMANDS.find((c) => c.name === slash.name) : undefined;
+    if (local && local.session && !view)
+      return void useAgents.setState({ error: `/${local.name} needs a session. Send a message first.` });
+    if (local && local.name !== "compact") return runAndClear(local.name, slash!.args);
+    if (isNew) return sendFirst(message, behavior);
+    if (!view) return;
     const agentId = view.agentId;
-    setSendingFor(agentId);
     // `/compact` is built into the pi terminal app, not RPC prompts; Radian runs it the same way.
-    const compactCommand = /^\/compact(?:\s+([\s\S]*))?$/.exec(message);
-    if (compactCommand && !attachments.length) {
+    if (local?.name === "compact") {
       if (running) useAgents.setState({ error: "Wait for pi to finish before compacting." });
-      else if (await compact(agentId, compactCommand[1]?.trim() || undefined)) {
+      else if (await compact(agentId, slash!.args || undefined)) {
         // The composer reopens before compact() resolves; keep anything typed since.
         if (useAgents.getState().drafts[agentId]?.trim() === message) setDraft(agentId, "");
       }
     } else {
       await prompt(agentId, message, behavior);
     }
-    setSendingFor((current) => (current === agentId ? undefined : current));
+  }
+
+  /** The New screen's send: starts pi, then sends like any other message once it knows the model. */
+  async function sendFirst(message: string, behavior?: "steer" | "followUp") {
+    const agentId = await startSession();
+    if (!agentId) return;
+    // The model is only known now: what pi reported after applying a chosen one, else what it
+    // started with. If it cannot read the images, the draft stays editable with the warning.
+    const state = useAgents.getState();
+    const model = state.choices[agentId]?.current ?? state.agents[agentId]?.model;
+    if (attachments.length && model && !model.input.includes("image")) return recoverFirstMessage(agentId);
+    if (!(await prompt(agentId, message, behavior))) recoverFirstMessage(agentId);
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (menu.onKeyDown(event)) return;
     // Enter while an IME is composing (Chinese, Japanese, Korean input) confirms the candidate, not the message.
     if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
     event.preventDefault();
@@ -157,7 +153,7 @@ export function Composer({ view }: { view?: AgentView }) {
   }
 
   function addFiles(files: File[]) {
-    if (view && usable && files.length) void attach(view.agentId, files);
+    if (draftKey && usable && files.length) void attach(draftKey, files);
   }
 
   function onPaste(event: ClipboardEvent<HTMLTextAreaElement>) {
@@ -198,7 +194,7 @@ export function Composer({ view }: { view?: AgentView }) {
       )}
       {view && <Widgets widgets={view.ui.widgets} placement="aboveEditor" />}
       <div
-        className={`rounded-2xl border bg-panel shadow-sm focus-within:border-input ${dragging ? "border-ring" : "border-border"}`}
+        className={`relative rounded-2xl border bg-panel shadow-sm focus-within:border-input ${dragging ? "border-ring" : "border-border"}`}
         onDragOver={(event) => {
           if (!usable || !isFileDrag(event)) return;
           event.preventDefault();
@@ -214,21 +210,28 @@ export function Composer({ view }: { view?: AgentView }) {
           addFiles(Array.from(event.dataTransfer.files));
         }}
       >
-        {view && (
+        {menu.list}
+        {draftKey && (
           <Attachments
             attachments={attachments}
-            onRemove={(id) => detach(view.agentId, id)}
-            warning={imagesBlocked ? `${view.model?.name ?? "This model"} can't read images. Pick another model or remove them.` : undefined}
+            onRemove={(id) => detach(draftKey, id)}
+            warning={imagesBlocked ? `${view?.model?.name ?? "This model"} can't read images. Pick another model or remove them.` : undefined}
           />
         )}
         <textarea
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          ref={textarea}
+          onChange={(e) => {
+            setText(e.target.value);
+            setCaret(e.target.selectionStart);
+          }}
+          onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
           onKeyDown={onKeyDown}
           onPaste={onPaste}
           disabled={!usable}
+          {...menu.inputProps}
           rows={2}
-          placeholder={running ? "Steer pi while it works" : "Message pi"}
+          placeholder={running ? "Steer pi while it works" : isNew ? "Describe a task" : "Message pi"}
           className="block max-h-64 min-h-14 w-full resize-none bg-transparent px-4 pt-3 text-[14px] leading-relaxed outline-none field-sizing-content placeholder:text-muted-foreground disabled:cursor-not-allowed"
         />
         <div className="flex items-center gap-1 px-2 pb-2">
@@ -259,6 +262,12 @@ export function Composer({ view }: { view?: AgentView }) {
               <ThinkingPicker view={view} />
             </>
           )}
+          {isNew && (
+            <>
+              <StartupModelPicker />
+              <StartupThinkingPicker />
+            </>
+          )}
           <span className="flex-1" />
           {/* Stop stays available while a steering message is being written, while a send waits
               on pi (an extension command answers only when it finishes), and while pi compacts,
@@ -287,6 +296,11 @@ export function Composer({ view }: { view?: AgentView }) {
           )}
         </div>
       </div>
+      {isNew && (
+        <div className="flex items-center px-1 pt-2">
+          <FolderPicker />
+        </div>
+      )}
       {view && <Widgets widgets={view.ui.widgets} placement="belowEditor" />}
       {statuses.length > 0 && (
         <p className="truncate px-1 pt-2 text-[12px] text-muted-foreground" title={statuses.join("\n")}>

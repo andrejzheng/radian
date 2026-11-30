@@ -46,6 +46,8 @@ export interface SessionList {
   root: string;
   /** The user's home directory, so paths can be shown relative to `~`. */
   home: string;
+  /** Where sessions started without a folder get their own directory; these group as "No folder". */
+  scratchRoot: string;
   /** Sorted by updatedAt, newest first. */
   sessions: SessionSummary[];
 }
@@ -116,6 +118,40 @@ export interface ModelChoices {
   thinkingLevel?: string;
   /** Levels the current model supports (`get_available_thinking_levels`). */
   thinkingLevels: string[];
+}
+
+/** The model and thinking level a new session starts with, read from pi's user settings without starting pi. */
+export interface StartupDefaults {
+  /** Absent when settings name no model and pi picks one; `provider` may be left out too. */
+  model?: { provider?: string; id: string };
+  thinkingLevel: string;
+  /** Per-model startup thinking levels keyed by `provider/id`, which win over `thinkingLevel`. */
+  modelThinkingLevels: Record<string, string>;
+}
+
+/** A model a new session can start with, with the thinking levels pi offers for it (none without reasoning). */
+export interface StartupModel extends PiModel {
+  thinkingLevels: string[];
+}
+
+/** A command pi runs when a prompt starts with `/name` (`get_commands`): extension commands, prompt templates and skills. */
+export interface PiCommand {
+  name: string;
+  description?: string;
+  source: "extension" | "prompt" | "skill";
+}
+
+/** What a new session can use before pi runs for it: its models and the commands pi would offer. */
+export interface StartupCatalog {
+  models: StartupModel[];
+  commands: PiCommand[];
+}
+
+/** A file or folder offered for `@`, as pi's editor would show it. */
+export interface FileSuggestion {
+  /** Relative to the session's folder, or as typed (`~/…`, `/…`) for a search inside another directory. */
+  path: string;
+  isDirectory: boolean;
 }
 
 /** An image sent with a prompt; pi resizes it to what the model accepts. */
@@ -254,6 +290,7 @@ export interface AgentEventBatch {
 export const IPC = {
   piStatus: "pi:status",
   sessionsList: "sessions:list",
+  filesSearch: "files:search",
   /** Main → renderer push carrying a full SessionList. */
   sessionsChanged: "sessions:changed",
   agentsOpen: "agents:open",
@@ -267,6 +304,10 @@ export const IPC = {
   agentsStats: "agents:stats",
   agentsCompact: "agents:compact",
   agentsModels: "agents:models",
+  agentsStartupDefaults: "agents:startup-defaults",
+  agentsStartupCatalog: "agents:startup-catalog",
+  agentsCommands: "agents:commands",
+  agentsSetSessionName: "agents:set-session-name",
   agentsSetModel: "agents:set-model",
   agentsSetThinkingLevel: "agents:set-thinking-level",
   agentsAnswerDialog: "agents:answer-dialog",
@@ -301,6 +342,10 @@ export interface RadianApi {
     /** Returns an unsubscribe function. */
     onTerminal(callback: (event: LoginTerminalEvent) => void): () => void;
   };
+  files: {
+    /** `@` suggestions in a folder; fails when no `fd` is installed (pi installs one on first run). */
+    search(input: { cwd: string; query: string }): Promise<Result<FileSuggestion[]>>;
+  };
   sessions: {
     list(): Promise<Result<SessionList>>;
     /** Returns an unsubscribe function. */
@@ -309,8 +354,8 @@ export interface RadianApi {
   agents: {
     /** Opens a saved session, reusing its process when one is already running. */
     open(input: { file: string }): Promise<Result<AgentSnapshot>>;
-    /** Starts a new session in a working directory. */
-    create(input: { cwd: string }): Promise<Result<AgentSnapshot>>;
+    /** Starts a new session in a working directory, or in a new empty one under `scratchRoot` without `cwd`. */
+    create(input: { cwd?: string }): Promise<Result<AgentSnapshot>>;
     /** Native folder picker; undefined when cancelled. */
     pickDirectory(): Promise<Result<string | undefined>>;
     /**
@@ -351,6 +396,13 @@ export interface RadianApi {
     /** Takes the queued messages back out of pi (`clear_queue`), for editing. */
     dequeue(input: { agentId: string }): Promise<Result<QueuedMessages>>;
     models(input: { agentId: string }): Promise<Result<ModelChoices>>;
+    /** What a new session would start with, from pi's settings; starts nothing. */
+    startupDefaults(): Promise<Result<StartupDefaults>>;
+    /** Models and commands a new session can use; asks a running pi, or briefly starts one without a session. */
+    startupCatalog(): Promise<Result<StartupCatalog>>;
+    /** Commands pi runs from `/name` in this session (not pi's terminal-only built-ins). */
+    commands(input: { agentId: string }): Promise<Result<PiCommand[]>>;
+    setSessionName(input: { agentId: string; name: string }): Promise<Result<null>>;
     setModel(input: { agentId: string; provider: string; modelId: string }): Promise<Result<null>>;
     setThinkingLevel(input: { agentId: string; level: string }): Promise<Result<null>>;
     /** Fails when the dialog is no longer pending (expired, aborted, or already answered). */

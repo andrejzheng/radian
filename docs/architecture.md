@@ -105,6 +105,13 @@ pi --mode rpc（用户安装的 pi）
    - 不生成摘要的切换只改 pi 内存里的位置，不写文件；下一条消息发出前 pi 重启就会回到文件末尾的分支（TUI 也一样）。所以这期间 Radian 不做空闲回收。
    - pi 官方加上对应的 RPC 命令后，删掉桥接扩展。
 7. **登录和凭据完全交给 pi**，Radian 不存 API key。
+8. **新建对话先有界面、后起 pi**：侧栏 New 和项目行的 + 打开 New 界面，选文件夹（最近的项目、Open folder…、No folder）、模型和思考程度，发出第一条消息时才启动 pi。
+   - No folder 和 Claude Code 一样，每个会话在 `<userData>/scratch/scratch-YYYY-MM-DD-xxxxxx` 得到一个新的空目录，发送时才创建；侧栏把这些会话归到一组 "No folder"。
+   - 默认模型和思考程度直接读 pi 的用户级 settings.json（`defaultProvider`/`defaultModel`/`defaultThinkingLevel`、`modelThinkingLevels`），不起 pi。项目级 `.pi/settings.json` 要先信任项目才生效，所以不读，这里只是预览：用户不改选择时 Radian 什么都不传，由 pi 自己决定。
+   - 模型和命令列表要靠 pi（模型目录、凭据、扩展都在 pi 里），临时起一个 `pi --mode rpc --no-session` 查询，从不借用别的项目正在运行的 pi。
+   - 用户改了模型或思考程度：pi 启动、会话已显示后，用 `set_model`/`set_thinking_level` 应用（不用 `--model`，它是模糊匹配，还把 `:` 当思考程度），应用完之前输入框锁住。第一条消息没发出去（启动失败、模型应用失败、模型不能看图）时草稿不丢：用户还在就留在原处，离开了就带着原文件夹回到 New 界面；New 上已有别的草稿时单独列出，绝不合并到另一个项目的草稿里。
+9. **`/` 菜单**：列出 `get_commands` 返回的扩展命令、提示词模板和 skill，选中后填入 `/名称 `，发出由 pi 执行。pi TUI 的内置命令走 RPC 不生效，只列 Radian 自己能执行的：`/compact`、`/name`（`set_session_name`）、`/model`、`/thinking`、`/new`、`/login`；pi 有同名命令时让给 pi。桥接扩展的内部命令不显示。New 界面只列用户级命令。
+10. **`@` 文件提示照搬 pi 编辑器的规则**（pi-tui autocomplete）：用 pi 自己装的 `fd`（`~/.pi/agent/bin/fd`，遵守 .gitignore），当前目录一层加递归模糊搜索，按文件名打分取前 20；输入里带 `/` 就在那个目录下找。发出去仍是纯文本 `@路径`，模型自己用工具读文件。fd 路径在启动时找一次（读登录 shell 环境很慢）；结果只在和当前输入一致时显示，搜索中 Enter 不发送。
 
 ## Renderer
 
@@ -154,7 +161,7 @@ pi --mode rpc（用户安装的 pi）
   - 和 `/login` 的差别：`pi auth login` 不加载扩展，所以由扩展提供登录的服务商不列出（仍可手动输入 id）；登录 Radius 时它会不经询问改写全局 mcp.json 里的 Radius MCP 配置，界面在 Radius 一行注明。pi 退出码为 0 只说明凭据已保存，模型目录刷新失败时它只在终端里提示，所以界面只说"已保存登录"，终端输出在结束后保留。
   - 服务商列表由桥接扩展的内部命令 `radian-providers` 提供（只用扩展的公开接口：`modelRegistry.getAll/getProvider/getProviderAuthStatus`）；没有打开的会话时，临时起一个 `pi --mode rpc --no-session` 查询后关闭。
   - 界面只能启动 `pi auth login`，不能运行任意命令；服务商 id、方式、终端尺寸和输入都在主进程严格校验。凭据由 pi 写入它自己的 auth.json，Radian 不读不存。
-  - 入口：模型选择菜单底部"Sign in to a provider…"、右侧面板 Environment 下的"Sign in…"。node-pty 以后也给第三阶段的内置终端用。
+  - 入口：模型选择菜单底部"Sign in to a provider…"、输入框的 `/login`。node-pty 以后也给第三阶段的内置终端用。
 - ~~**最低支持的 pi 版本**~~：已定为 1.0.0。`pnpm probe:pi <pi 的 dist/cli.js>`（scripts/probe-pi.mjs）用本地模拟模型、临时配置目录，把 Radian 用到的 RPC 功能逐项跑一遍：启动、模型列表、运行和事件、图片、工具调用、插话/追加/清空队列/中止、用量统计、`get_entries`、桥接扩展加载和切换分支、扩展对话框、压缩。1.0.0 和 1.7.0 全部通过；1.0.0 的 `agent_settled` 没有 `aborted` 字段（1.1.0 才加），Radian 不依赖它。1.0.0 之前的版本没有测。pi 发新版时重跑一次。
 - **会话很多时的索引性能**：先做全量扫描，慢了再加缓存。
 

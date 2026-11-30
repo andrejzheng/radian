@@ -17,6 +17,9 @@ const api: RadianApi = {
       return () => { ipcRenderer.removeListener(IPC.loginTerminal, listener); };
     },
   },
+  files: {
+    search: (input) => ipcRenderer.invoke(IPC.filesSearch, input),
+  },
   sessions: {
     list: () => ipcRenderer.invoke(IPC.sessionsList),
     onChanged(callback) {
@@ -37,6 +40,10 @@ const api: RadianApi = {
     tree: (input) => ipcRenderer.invoke(IPC.agentsTree, input),
     navigate: (input) => ipcRenderer.invoke(IPC.agentsNavigate, input),
     models: (input) => ipcRenderer.invoke(IPC.agentsModels, input),
+    startupDefaults: () => ipcRenderer.invoke(IPC.agentsStartupDefaults),
+    startupCatalog: () => ipcRenderer.invoke(IPC.agentsStartupCatalog),
+    commands: (input) => ipcRenderer.invoke(IPC.agentsCommands, input),
+    setSessionName: (input) => ipcRenderer.invoke(IPC.agentsSetSessionName, input),
     setModel: (input) => ipcRenderer.invoke(IPC.agentsSetModel, input),
     setThinkingLevel: (input) => ipcRenderer.invoke(IPC.agentsSetThinkingLevel, input),
     answerDialog: (input) => ipcRenderer.invoke(IPC.agentsAnswerDialog, input),
