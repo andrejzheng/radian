@@ -22,6 +22,8 @@ const api: RadianApi = {
   },
   sessions: {
     list: () => ipcRenderer.invoke(IPC.sessionsList),
+    rename: (input) => ipcRenderer.invoke(IPC.sessionsRename, input),
+    delete: (input) => ipcRenderer.invoke(IPC.sessionsDelete, input),
     onChanged(callback) {
       const listener = (_event: IpcRendererEvent, list: SessionList) => callback(list);
       ipcRenderer.on(IPC.sessionsChanged, listener);

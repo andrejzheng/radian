@@ -59,6 +59,7 @@ function readUiAnswer(input: unknown): UiAnswer {
 
 export const agentInput = {
   open: (input: unknown) => readStrings(input, "file"),
+  renameSession: (input: unknown) => readStrings(input, "file", "name"),
   create(input: unknown): { cwd?: string } {
     const record = readObject(input, ["cwd"]);
     return record.cwd === undefined ? {} : { cwd: readString(record, "cwd") };

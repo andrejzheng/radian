@@ -290,6 +290,8 @@ export interface AgentEventBatch {
 export const IPC = {
   piStatus: "pi:status",
   sessionsList: "sessions:list",
+  sessionsRename: "sessions:rename",
+  sessionsDelete: "sessions:delete",
   filesSearch: "files:search",
   /** Main → renderer push carrying a full SessionList. */
   sessionsChanged: "sessions:changed",
@@ -348,6 +350,10 @@ export interface RadianApi {
   };
   sessions: {
     list(): Promise<Result<SessionList>>;
+    /** Names a saved session, whether or not pi has it open. */
+    rename(input: { file: string; name: string }): Promise<Result<null>>;
+    /** Closes the session if pi has it open and moves its file to the system Trash. */
+    delete(input: { file: string }): Promise<Result<null>>;
     /** Returns an unsubscribe function. */
     onChanged(callback: (list: SessionList) => void): () => void;
   };

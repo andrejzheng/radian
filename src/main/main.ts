@@ -1,4 +1,4 @@
-import { app, BrowserWindow } from "electron";
+import { app, BrowserWindow, shell } from "electron";
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -107,6 +107,7 @@ else {
       loadRuntime: loadPiRuntime,
       spawn: (path, args, options) => spawn(path, args, { ...options, stdio: "pipe" }),
       findSession: async (file) => (await sessions.list()).sessions.find((session) => session.file === file),
+      trashFile: (file) => shell.trashItem(file),
       onEvents: (batch) => {
         const win = mainWindow;
         if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return;

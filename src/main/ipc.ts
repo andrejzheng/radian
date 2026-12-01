@@ -72,6 +72,11 @@ export function registerIpcHandlers(
     return null;
   });
   handle(IPC.sessionsList, listSessions);
+  handle(IPC.sessionsRename, (input) => {
+    const { file, name } = agentInput.renameSession(input);
+    return agents.renameSession(file, name);
+  });
+  handle(IPC.sessionsDelete, (input) => agents.deleteSession(agentInput.open(input).file));
   // Located once, starting now: reading the login shell's environment takes far longer than a
   // search, so the first `@` should not wait for it. A miss is looked up again next time, in case
   // pi has installed fd since.

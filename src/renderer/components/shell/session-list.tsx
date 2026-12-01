@@ -1,6 +1,15 @@
-import { IconChevronRight, IconPlus } from "@tabler/icons-react";
-import { useMemo, useState } from "react";
+import { IconChevronRight, IconDots, IconPencil, IconPlus, IconTrash } from "@tabler/icons-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { SessionSummary } from "../../../shared/contracts";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { useAgents } from "@/stores/agents";
 import { displayPath, isScratch, projectLabel, sessionTitle, useSessions } from "@/stores/sessions";
 import { cn } from "@/utils/cn";
@@ -38,23 +47,208 @@ function SessionRow({ session }: { session: SessionSummary }) {
     (s) => s.opening === session.file || (!!s.active && s.agents[s.active]?.sessionFile === session.file),
   );
   const open = useAgents((s) => s.open);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [error, setError] = useState<string>();
+  /** Set by Rename as the menu closes, so the menu does not take focus back from the name field. */
+  const renameRequested = useRef(false);
+  const title = sessionTitle(session);
+
+  if (renaming)
+    return (
+      <RenameField
+        initial={session.name ?? ""}
+        placeholder={title}
+        error={error}
+        onDone={async (name) => {
+          if (name === undefined || name === (session.name ?? "")) {
+            setRenaming(false);
+            setError(undefined);
+            return;
+          }
+          const failure = await useSessions.getState().rename(session.file, name);
+          setError(failure);
+          if (!failure) setRenaming(false);
+        }}
+      />
+    );
+
   return (
-    <button
-      type="button"
-      onClick={() => void open(session.file)}
-      title={sessionTitle(session)}
-      className={cn(
-        "group flex h-8 w-full items-center gap-2 rounded-md pr-2 pl-7 text-left text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
-        selected ? "bg-secondary text-foreground" : "text-foreground/85 hover:bg-secondary/60",
-      )}
+    <div
+      className="group/session relative"
+      onContextMenu={(event) => {
+        event.preventDefault();
+        setMenuOpen(true);
+      }}
     >
-      <span className={cn("min-w-0 flex-1 truncate", !session.supported && "text-muted-foreground")}>
-        {sessionTitle(session)}
-      </span>
-      <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
-        {relativeTime(session.updatedAt)}
-      </span>
-    </button>
+      <button
+        type="button"
+        onClick={() => void open(session.file)}
+        title={title}
+        className={cn(
+          "flex h-8 w-full items-center gap-2 rounded-md pr-2 pl-7 text-left text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+          selected || menuOpen ? "bg-secondary text-foreground" : "text-foreground/85 hover:bg-secondary/60",
+        )}
+      >
+        <span className={cn("min-w-0 flex-1 truncate", !session.supported && "text-muted-foreground")}>{title}</span>
+        <span
+          className={cn(
+            "shrink-0 text-[11px] text-muted-foreground tabular-nums group-hover/session:invisible group-has-focus-visible/session:invisible",
+            menuOpen && "invisible",
+          )}
+        >
+          {relativeTime(session.updatedAt)}
+        </span>
+      </button>
+      <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+        <DropdownMenuTrigger
+          aria-label={`Actions for ${title}`}
+          title="More actions"
+          className={cn(
+            "absolute top-1 right-1 flex size-6 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-foreground/8 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50",
+            "opacity-0 group-hover/session:opacity-100 focus-visible:opacity-100",
+            menuOpen && "bg-foreground/8 text-foreground opacity-100",
+          )}
+        >
+          <IconDots className="size-4" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="min-w-36" finalFocus={() => {
+            const returnFocus = !renameRequested.current;
+            renameRequested.current = false;
+            return returnFocus;
+          }}>
+          <DropdownMenuItem
+            disabled={!session.supported}
+            onClick={() => {
+              renameRequested.current = true;
+              setRenaming(true);
+            }}
+          >
+            <IconPencil className="size-4 text-muted-foreground" />
+            Rename
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem variant="destructive" onClick={() => setConfirmingDelete(true)}>
+            <IconTrash className="size-4" />
+            Delete
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <DeleteDialog session={session} open={confirmingDelete} onOpenChange={setConfirmingDelete} />
+    </div>
+  );
+}
+
+function RenameField({
+  initial,
+  placeholder,
+  error,
+  onDone,
+}: {
+  initial: string;
+  placeholder: string;
+  error?: string;
+  /** `undefined` when cancelled. */
+  onDone: (name: string | undefined) => Promise<void>;
+}) {
+  const [value, setValue] = useState(initial);
+  const [saving, setSaving] = useState(false);
+  const done = useRef(false);
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    input.current?.focus();
+    input.current?.select();
+  }, []);
+  async function finish(name: string | undefined) {
+    if (done.current) return;
+    done.current = true;
+    setSaving(true);
+    await onDone(name === undefined || !name.trim() ? undefined : name.trim());
+    done.current = false;
+    setSaving(false);
+  }
+  return (
+    <div className="pl-5">
+      <input
+        ref={input}
+        value={value}
+        placeholder={placeholder}
+        disabled={saving}
+        aria-label="Session name"
+        aria-invalid={!!error}
+        onChange={(event) => setValue(event.target.value)}
+        onBlur={() => void finish(value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+            void finish(value);
+          } else if (event.key === "Escape") {
+            event.preventDefault();
+            void finish(undefined);
+          }
+        }}
+        className="h-8 w-full rounded-md bg-background px-2 text-[13px] text-foreground shadow-xs ring-1 ring-ring/60 outline-none placeholder:text-muted-foreground aria-invalid:ring-destructive/60"
+      />
+      {error && <p className="px-2 pt-1 text-[11.5px] leading-snug text-destructive">{error}</p>}
+    </div>
+  );
+}
+
+function DeleteDialog({
+  session,
+  open,
+  onOpenChange,
+}: {
+  session: SessionSummary;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const [deleting, setDeleting] = useState(false);
+  const [error, setError] = useState<string>();
+  async function remove() {
+    setDeleting(true);
+    setError(undefined);
+    const agents = useAgents.getState();
+    const wasSelected =
+      agents.opening === session.file || (!!agents.active && agents.agents[agents.active]?.sessionFile === session.file);
+    const failure = await useSessions.getState().remove(session.file);
+    setDeleting(false);
+    if (failure) {
+      setError(failure);
+      return;
+    }
+    onOpenChange(false);
+    if (wasSelected) useAgents.getState().startNew();
+  }
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (deleting) return;
+        if (!next) setError(undefined);
+        onOpenChange(next);
+      }}
+    >
+      <DialogContent className="max-w-sm">
+        <div className="flex flex-col gap-1.5 pr-6">
+          <DialogTitle>Delete session?</DialogTitle>
+          <DialogDescription>
+            “<span className="break-words text-foreground">{sessionTitle(session)}</span>” will be moved to the Trash.
+            {" "}If Radian is running it, it stops first. Close it in any terminal pi before deleting.
+          </DialogDescription>
+        </div>
+        {error && <p className="text-[12.5px] text-destructive">{error}</p>}
+        <div className="flex justify-end gap-2">
+          <Button variant="outline" size="sm" disabled={deleting} onClick={() => onOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button variant="destructive" size="sm" disabled={deleting} onClick={() => void remove()}>
+            {deleting ? "Deleting…" : "Delete"}
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 

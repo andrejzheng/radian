@@ -59,6 +59,7 @@ describe("AgentHost", () => {
       return child;
     });
     const findSession = vi.fn(async (file: string) => file === summary.file ? summary : undefined);
+    const trashFile = vi.fn(async (_file: string) => {});
     const onEvents = vi.fn<(batch: AgentEventBatch) => void>();
     const watchers: { change: (filename: string | null) => void; close: ReturnType<typeof vi.fn> }[] = [];
     const watchSessionDirectory = vi.fn((directory: string, change: (filename: string | null) => void) => {
@@ -72,12 +73,13 @@ describe("AgentHost", () => {
       loadRuntime,
       spawn: start,
       findSession,
+      trashFile,
       onEvents,
       clock: { now: Date.now, setTimeout, clearTimeout },
       watchSessionDirectory,
     });
     return {
-      env, loadRuntime, start, findSession, onEvents, spawned, watchers, watchSessionDirectory,
+      env, loadRuntime, start, findSession, trashFile, onEvents, spawned, watchers, watchSessionDirectory,
       events: () => onEvents.mock.calls.flatMap(([batch]) => batch.events),
     };
   }
@@ -183,6 +185,32 @@ describe("AgentHost", () => {
     expect(reopened.agentId).toBe(snapshot.agentId);
     expect(reopened.messages.at(-1)).toMatchObject({ content: "New history" });
     expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it("renames a session in its file when no pi has it open", async () => {
+    const { start } = setup();
+    await host.renameSession(summary.file, "Renamed offline");
+    expect(start).not.toHaveBeenCalled();
+    const lines = (await readFile(summary.file, "utf8")).trimEnd().split("\n").map((line) => JSON.parse(line));
+    expect(lines.at(-1)).toMatchObject({ type: "session_info", parentId: history.id, name: "Renamed offline" });
+  });
+
+  it("renames a session through the pi that has it open", async () => {
+    setup();
+    const { agentId } = await host.open(summary.file);
+    await host.renameSession(summary.file, "Renamed live");
+    await vi.advanceTimersByTimeAsync(16);
+    expect((await host.open(summary.file)).sessionName).toBe("Renamed live");
+    expect((await host.open(summary.file)).agentId).toBe(agentId);
+  });
+
+  it("closes the pi that has a session open before moving its file to the Trash", async () => {
+    const { trashFile, events } = setup();
+    await host.open(summary.file);
+    await host.deleteSession(summary.file);
+    expect(trashFile).toHaveBeenCalledExactlyOnceWith(summary.file);
+    expect(events()).toContainEqual(expect.objectContaining({ type: "host_status", status: "exited" }));
+    await expect(host.deleteSession(join(cwd, "missing.jsonl"))).rejects.toThrow("not in the index");
   });
 
   it("lists login providers through an idle agent without forwarding bridge statuses", async () => {

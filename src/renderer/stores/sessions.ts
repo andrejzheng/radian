@@ -10,6 +10,19 @@ interface SessionsState {
   error?: string;
   load(): Promise<void>;
   receive(list: SessionList): void;
+  /** Resolves to the failure message, if any; the list itself updates when the index sees the change. */
+  rename(file: string, name: string): Promise<string | undefined>;
+  /** Moves the session file to the Trash; resolves to the failure message, if any. */
+  remove(file: string): Promise<string | undefined>;
+}
+
+async function attempt(run: () => Promise<{ ok: true } | { ok: false; error: { message: string } }>): Promise<string | undefined> {
+  try {
+    const result = await run();
+    if (!result.ok) return result.error.message;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
 }
 
 export const useSessions = create<SessionsState>((set) => ({
@@ -27,6 +40,15 @@ export const useSessions = create<SessionsState>((set) => ({
   },
   receive(list) {
     set({ phase: "ready", ...list, error: undefined });
+  },
+  rename(file, name) {
+    return attempt(() => window.radian.sessions.rename({ file, name }));
+  },
+  async remove(file) {
+    const failure = await attempt(() => window.radian.sessions.delete({ file }));
+    // Dropped at once, so the row does not linger until the index notices the file is gone.
+    if (!failure) set((s) => ({ sessions: s.sessions.filter((session) => session.file !== file) }));
+    return failure;
   },
 }));
 

@@ -75,7 +75,7 @@ export async function parseSessionLines(
   return summary;
 }
 
-async function* readLines(file: string): AsyncGenerator<string> {
+export async function* readLines(file: string): AsyncGenerator<string> {
   let pending = "";
   for await (const chunk of createReadStream(file, { encoding: "utf8" })) {
     const parts = (chunk as string).split("\n");

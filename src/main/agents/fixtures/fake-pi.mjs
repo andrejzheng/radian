@@ -236,6 +236,11 @@ function handle(command) {
     case "ping":
       write(response(command, command.value));
       break;
+    case "set_session_name":
+      sessionName = command.name;
+      addEntry("session_info", { name: sessionName });
+      write({ type: "session_info_changed", name: sessionName }, response(command));
+      break;
     default:
       throw new Error(`Unknown fake command: ${command.type}`);
   }

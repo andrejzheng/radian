@@ -24,6 +24,7 @@ import type {
 } from "../../shared/contracts";
 import type { AgentMessage, PiEvent, PiModel, PiState } from "../../shared/pi";
 import { RpcClient, rpcExitReason } from "./rpc-client";
+import { appendSessionName } from "../sessions/rename";
 import { SessionMonitor, type WatchSessionDirectory } from "./session-monitor";
 import { editorContent, publicTree, readEntries } from "./session-tree";
 import { UiBroker, type UiClock } from "./ui-broker";
@@ -44,6 +45,8 @@ interface AgentHostOptions {
     options: { cwd: string; env: NodeJS.ProcessEnv },
   ) => ChildProcessWithoutNullStreams;
   findSession: (file: string) => Promise<SessionSummary | undefined>;
+  /** Moves a deleted session file somewhere the user can still recover it from (the system Trash). */
+  trashFile: (file: string) => Promise<void>;
   onEvents: (batch: AgentEventBatch) => void;
   clock?: UiClock;
   watchSessionDirectory?: WatchSessionDirectory;
@@ -169,6 +172,8 @@ function bridgeIdle(agent: Agent): boolean {
 export class AgentHost {
   private readonly agents = new Map<string, Agent>();
   private readonly opening = new Map<string, Promise<AgentSnapshot>>();
+  /** Session files being deleted; opening one meanwhile would start pi on a file about to go. */
+  private readonly deleting = new Set<string>();
   private readonly providerQueries = new Set<RpcClient>();
   private readonly bridgeReplies = new Map<string, { rpc: RpcClient; result?: Record<string, unknown> }>();
   private readonly clock: UiClock;
@@ -185,6 +190,7 @@ export class AgentHost {
     if (!summary.supported)
       throw new Error("This session format is newer than this version of Radian supports. Update Radian to open it.");
     this.requireAvailable();
+    if (this.deleting.has(file)) throw new Error("This session is being deleted.");
 
     const pending = this.opening.get(file);
     if (pending) return pending;
@@ -209,6 +215,56 @@ export class AgentHost {
 
   create(cwd: string): Promise<AgentSnapshot> {
     return this.start(cwd);
+  }
+
+  /**
+   * Names a saved session: through its pi when one has it open, so pi's own state stays current;
+   * otherwise in the file, as pi's `/resume` rename does.
+   */
+  async renameSession(file: string, name: string): Promise<null> {
+    const summary = await this.listedSession(file);
+    if (!summary.supported)
+      throw new Error("This session format is newer than this version of Radian supports. Update Radian to rename it.");
+    await this.opening.get(file)?.catch(() => {});
+    const agent = await this.liveAgent(file);
+    if (agent) return this.setSessionName(agent.id, name);
+    await appendSessionName(file, name);
+    return null;
+  }
+
+  /** Closes any pi that has the session open, then moves its file to the Trash. */
+  async deleteSession(file: string): Promise<null> {
+    await this.listedSession(file);
+    if (this.deleting.has(file)) throw new Error("This session is already being deleted.");
+    this.deleting.add(file);
+    try {
+      await this.opening.get(file)?.catch(() => {});
+      await Promise.all(
+        [...this.agents.values()].filter((agent) => agent.sessionFile === file).map((agent) => this.closeAgent(agent)),
+      );
+      await this.options.trashFile(file);
+    } finally {
+      this.deleting.delete(file);
+    }
+    return null;
+  }
+
+  private async listedSession(file: string): Promise<SessionSummary> {
+    const summary = await this.options.findSession(file);
+    if (!summary || summary.file !== file) throw new Error(`Session is not in the index: ${file}`);
+    return summary;
+  }
+
+  /** The running pi that has this session open, once any close in progress has finished. */
+  private async liveAgent(file: string): Promise<Agent | undefined> {
+    for (const agent of this.agents.values()) {
+      if (agent.sessionFile !== file || agent.status === "exited") continue;
+      if (agent.closing) {
+        await agent.closing;
+        return this.liveAgent(file);
+      }
+      return agent;
+    }
   }
 
   async prompt(
