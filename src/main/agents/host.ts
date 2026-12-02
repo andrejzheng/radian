@@ -1,5 +1,6 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute } from "node:path";
@@ -7,6 +8,7 @@ import type {
   AgentEventBatch,
   AgentSnapshot,
   AgentStatus,
+  HostEvent,
   LoginProvider,
   ModelChoices,
   SessionSummary,
@@ -23,8 +25,9 @@ import type {
   UiAnswer,
 } from "../../shared/contracts";
 import type { AgentMessage, PiEvent, PiModel, PiState } from "../../shared/pi";
+import { effectiveAutoCompactAt } from "../pi/compaction";
 import { RpcClient, rpcExitReason } from "./rpc-client";
-import { appendSessionName } from "../sessions/rename";
+import { appendSessionName, endsWithNewline } from "../sessions/rename";
 import { SessionMonitor, type WatchSessionDirectory } from "./session-monitor";
 import { editorContent, publicTree, readEntries } from "./session-tree";
 import { UiBroker, type UiClock } from "./ui-broker";
@@ -48,9 +51,13 @@ interface AgentHostOptions {
   /** Moves a deleted session file somewhere the user can still recover it from (the system Trash). */
   trashFile: (file: string) => Promise<void>;
   onEvents: (batch: AgentEventBatch) => void;
+  readPiSettings?: () => Promise<unknown>;
   clock?: UiClock;
   watchSessionDirectory?: WatchSessionDirectory;
 }
+
+type ReloadReason = Extract<HostEvent, { type: "host_reloaded" }>["reason"];
+type PendingReload = { reason: "settings"; checkingTail?: boolean; tailComplete?: boolean } | { reason: "external"; notified: boolean };
 
 interface Agent {
   id: string;
@@ -77,7 +84,14 @@ interface Agent {
   appliedState: number;
   isStreaming?: boolean;
   monitor?: SessionMonitor;
-  reloadPending?: "detected" | "notified";
+  /**
+   * pi's user settings as read just before this process started; pi reads them only at start, so
+   * this, not the file now, holds the auto-compact threshold it uses. Undefined when unreadable.
+   */
+  piSettings?: unknown;
+  /** pi settings changed after this process read them; cleared by the restart that reads them. */
+  piSettingsStale?: boolean;
+  reloadPending?: PendingReload;
   reloading?: RpcClient;
   commands: number;
   lastCommandAt: number;
@@ -98,6 +112,11 @@ async function requireDirectory(cwd: string): Promise<void> {
 function publicModel({ id, name, provider, reasoning, contextWindow, input }: PiModel): PiModel {
   // Configured models may contain provider headers that the renderer does not need.
   return { id, name, provider, reasoning, contextWindow, input: Array.isArray(input) ? input : ["text"] };
+}
+
+async function listModels(rpc: RpcClient): Promise<PiModel[]> {
+  const { models } = await rpc.request<{ models: PiModel[] }>("get_available_models");
+  return models;
 }
 
 interface RpcCommand {
@@ -333,18 +352,31 @@ export class AgentHost {
   }
 
   async stats(agentId: string): Promise<SessionStats> {
-    return this.command(agentId, async (rpc) => {
+    return this.command(agentId, async (rpc, agent) => {
       const data = await rpc.request<PiSessionStats>("get_session_stats");
       const usage = data.contextUsage;
+      const context: SessionStats["context"] = usage?.contextWindow
+        ? { tokens: usage.tokens ?? null, window: usage.contextWindow, percent: usage.percent ?? null }
+        : undefined;
+      if (context && agent.piSettings !== undefined) {
+        try {
+          const { model, autoCompactionEnabled } = await rpc.request<PiState & { autoCompactionEnabled?: boolean }>("get_state");
+          // Settings saved since this pi started apply only once it restarts (reloadForSettings).
+          const threshold = model && autoCompactionEnabled !== false
+            ? effectiveAutoCompactAt(agent.piSettings, model) : undefined;
+          if (threshold !== undefined) context.autoCompactAt = threshold;
+        } catch {
+          // The token counts are still useful when the threshold is unavailable.
+        }
+      }
+      if (context && agent.piSettingsStale) context.autoCompactPending = true;
       return {
         userMessages: data.userMessages ?? 0,
         assistantMessages: data.assistantMessages ?? 0,
         toolCalls: data.toolCalls ?? 0,
         tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, ...data.tokens },
         cost: data.cost ?? 0,
-        ...(usage?.contextWindow
-          ? { context: { tokens: usage.tokens ?? null, window: usage.contextWindow, percent: usage.percent ?? null } }
-          : {}),
+        ...(context ? { context } : {}),
       };
     });
   }
@@ -470,11 +502,16 @@ export class AgentHost {
   async startupCatalog(): Promise<StartupCatalog> {
     this.requireAvailable();
     const query = async (rpc: RpcClient): Promise<StartupCatalog> => {
-      const { models } = await rpc.request<{ models: PiModel[] }>("get_available_models");
+      const models = await listModels(rpc);
       const commands = await listCommands(rpc);
       return { models: models.map(startupModel), commands: commands.filter((c) => c.scope !== "project").map(publicCommand) };
     };
     return this.withQueryProcess(query);
+  }
+
+  availableModels(): Promise<PiModel[]> {
+    this.requireAvailable();
+    return this.withQueryProcess(async (rpc) => (await listModels(rpc)).map(publicModel));
   }
 
   async commands(agentId: string): Promise<PiCommand[]> {
@@ -517,6 +554,15 @@ export class AgentHost {
     }
   }
 
+  reloadForSettings(): void {
+    for (const agent of this.agents.values()) {
+      if (!agent.sessionFile || agent.status === "exited" || agent.closing) continue;
+      agent.reloadPending ??= { reason: "settings" };
+      agent.piSettingsStale = true;
+      this.handlePendingWork(agent);
+    }
+  }
+
   async dequeue(agentId: string): Promise<QueuedMessages> {
     return this.command(agentId, (rpc) => clearQueue(rpc));
   }
@@ -530,7 +576,7 @@ export class AgentHost {
 
   async models(agentId: string): Promise<ModelChoices> {
     return this.command(agentId, async (rpc) => {
-      const { models } = await rpc.request<{ models: PiModel[] }>("get_available_models");
+      const models = await listModels(rpc);
       const { model, thinkingLevel } = await rpc.request<PiState>("get_state");
       const { levels } = await rpc.request<{ levels: string[] }>("get_available_thinking_levels");
       return {
@@ -578,6 +624,8 @@ export class AgentHost {
     this.requireAvailable();
     const { path, env } = await this.options.loadRuntime();
     this.requireAvailable();
+    const piSettings = await this.loadPiSettings();
+    this.requireAvailable();
 
     const id = randomUUID();
     let rpc: RpcClient;
@@ -590,7 +638,9 @@ export class AgentHost {
     const agent: Agent = {
       id,
       cwd,
+      sessionFile: file,
       rpc,
+      piSettings,
       ui: new UiBroker(this.clock, (event) => this.enqueue(agent, event), () => {
         this.scheduleIdleClose(agent);
         this.handlePendingWork(agent);
@@ -615,6 +665,15 @@ export class AgentHost {
     } catch (error) {
       await this.closeAgent(agent);
       throw new Error(`Could not start pi: ${(error as Error).message}`);
+    }
+  }
+
+  private async loadPiSettings(): Promise<unknown> {
+    try {
+      return await this.options.readPiSettings?.();
+    } catch {
+      // pi reports its own settings errors; the meter just goes without a threshold.
+      return undefined;
     }
   }
 
@@ -729,7 +788,8 @@ export class AgentHost {
       this.stopMonitoring(agent);
       if (sessionFile) {
         agent.monitor = new SessionMonitor(sessionFile, rpc, () => {
-          agent.reloadPending ??= "detected";
+          // A single restart picks up both changes. An external write still needs its notice.
+          if (agent.reloadPending?.reason !== "external") agent.reloadPending = { reason: "external", notified: false };
           this.handlePendingWork(agent);
         }, this.clock, this.options.watchSessionDirectory);
       }
@@ -763,7 +823,7 @@ export class AgentHost {
   private stopMonitoring(agent: Agent): void {
     agent.monitor?.dispose();
     agent.monitor = undefined;
-    agent.reloadPending = undefined;
+    if (agent.reloadPending?.reason === "external") agent.reloadPending = undefined;
   }
 
   private handlePendingWork(agent: Agent): void {
@@ -782,20 +842,45 @@ export class AgentHost {
   }
 
   private handlePendingReload(agent: Agent): void {
-    if (!agent.reloadPending || agent.reloading || agent.closing) return;
+    const pending = agent.reloadPending;
+    if (!pending || agent.reloading || agent.closing) return;
     if (agent.status === "running" || agent.ui.hasDialogs) {
-      if (agent.reloadPending === "detected") {
-        agent.reloadPending = "notified";
+      if (pending.reason === "external" && !pending.notified) {
+        pending.notified = true;
         this.enqueue(agent, { type: "host_external_change", reloadPending: true });
       }
-    } else if (agent.status === "idle" && agent.commands === 0 && agent.monitor) {
-      void this.reload(agent, agent.monitor.file);
+    } else if (bridgeIdle(agent)) {
+      const file = pending.reason === "external" ? agent.monitor?.file : agent.sessionFile;
+      // pi can report a session path before it has saved the first message there.
+      if (pending.reason === "settings" && file && !existsSync(file)) return;
+      // A branch switch without a summary lives only in pi's memory; a restart would undo it. The next
+      // run writes it to the file, and the reload follows when that run settles.
+      if (pending.reason === "settings" && agent.pendingBranch) return;
+      // pi adds a newline when it opens a file without one, which would split a record another pi is
+      // still writing. Wait for a complete line; that writer's append also reaches the session
+      // monitor, whose reload picks up the settings too.
+      if (pending.reason === "settings" && file && !pending.tailComplete) {
+        if (pending.checkingTail) return;
+        pending.checkingTail = true;
+        void endsWithNewline(file).then((complete) => {
+          pending.checkingTail = false;
+          if (!complete || agent.reloadPending !== pending) return;
+          pending.tailComplete = true;
+          this.handlePendingWork(agent);
+          pending.tailComplete = false;
+        }, () => {
+          pending.checkingTail = false;
+        });
+        return;
+      }
+      if (file) void this.reload(agent, file, pending.reason);
     }
   }
 
-  private async reload(agent: Agent, file: string): Promise<void> {
+  private async reload(agent: Agent, file: string, reason: ReloadReason): Promise<void> {
     const oldRpc = agent.rpc;
     agent.reloading = oldRpc;
+    agent.reloadPending = undefined;
     agent.ui.clear();
     this.stopMonitoring(agent);
     this.setStatus(agent, "starting");
@@ -809,12 +894,17 @@ export class AgentHost {
       if (agent.closing) return;
       const runtime = await this.options.loadRuntime();
       if (agent.closing) return;
+      agent.piSettings = await this.loadPiSettings();
+      agent.piSettingsStale = false;
+      if (agent.closing) return;
+      // This next process already reads any settings written while we waited to spawn it.
+      agent.reloadPending = undefined;
       agent.rpc = this.spawnRpc(agent.id, agent.cwd, runtime, file);
       agent.state = undefined;
       agent.isStreaming = undefined;
       agent.pendingBranch = false;
       const { agentId: _agentId, cwd: _cwd, ...snapshot } = await this.snapshot(agent);
-      this.enqueue(agent, { type: "host_reloaded", snapshot });
+      this.enqueue(agent, { type: "host_reloaded", reason, snapshot } satisfies HostEvent);
       this.setStatus(agent, snapshot.status);
     } catch (error) {
       if (!agent.closing) {
@@ -832,6 +922,7 @@ export class AgentHost {
     agent.status = status;
     agent.exitReason = exitReason;
     if (status === "exited") {
+      agent.reloadPending = undefined;
       this.stopMonitoring(agent);
       agent.ui.clear();
     }

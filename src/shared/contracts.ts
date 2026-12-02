@@ -188,8 +188,34 @@ export interface SessionStats {
    * The context pi would send next. Absent without a model; `tokens` and `percent` are null right
    * after compaction until the next reply reports real usage.
    */
-  context?: { tokens: number | null; window: number; percent: number | null };
+  context?: {
+    tokens: number | null;
+    window: number;
+    percent: number | null;
+    /**
+     * Where pi compacts on its own: `window - reserveTokens` for the session's model, read from pi's
+     * user settings. Absent when pi's automatic compaction is off.
+     */
+    autoCompactAt?: number;
+    /**
+     * A newer auto-compact setting is saved but this pi still runs with the old one; it applies when
+     * Radian restarts pi, right away when idle or after the current run.
+     */
+    autoCompactPending?: true;
+  };
 }
+
+/**
+ * When pi compacts automatically, for every model (like Claude Code's `/autocompact` and
+ * `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`). `auto` leaves pi's own threshold. `window` treats the context
+ * window as at most `tokens`; `percent` compacts at that share of the model's window. Either one only
+ * ever makes pi compact earlier than it would on its own.
+ */
+export type AutoCompactSetting = { kind: "auto" } | { kind: "window"; tokens: number } | { kind: "percent"; percent: number };
+
+/** Accepted ranges, checked in the main process. */
+export const AUTO_COMPACT_WINDOW_RANGE = { min: 100_000, max: 1_000_000 } as const;
+export const AUTO_COMPACT_PERCENT_RANGE = { min: 10, max: 100 } as const;
 
 export interface CompactResult {
   tokensBefore: number;
@@ -275,9 +301,13 @@ export type HostEvent =
   | { type: "host_external_change"; reloadPending: boolean }
   /** The active branch moved (navigate); replaces the conversation. */
   | { type: "host_navigated"; messages: AgentMessage[]; leafId: string | null }
-  /** pi was restarted on the same session file to pick up outside changes; replaces the conversation. */
+  /**
+   * pi was restarted on the same session file; replaces the conversation. `external`: to pick up
+   * changes made outside Radian. `settings`: to pick up pi settings Radian wrote (auto-compact).
+   */
   | {
       type: "host_reloaded";
+      reason: "external" | "settings";
       snapshot: Omit<AgentSnapshot, "agentId" | "cwd">;
     };
 
@@ -323,6 +353,8 @@ export const IPC = {
   loginTerminal: "login:terminal",
   /** Main → renderer push carrying an AgentEventBatch. */
   agentsEvents: "agents:events",
+  settingsAutoCompact: "settings:auto-compact",
+  settingsSetAutoCompact: "settings:set-auto-compact",
 } as const;
 
 export interface RadianApi {
@@ -416,5 +448,13 @@ export interface RadianApi {
     close(input: { agentId: string }): Promise<Result<null>>;
     /** Returns an unsubscribe function. */
     onEvents(callback: (batch: AgentEventBatch) => void): () => void;
+  };
+  settings: {
+    autoCompact(): Promise<Result<AutoCompactSetting>>;
+    /**
+     * Saves the setting and writes it into pi's user settings as per-model `reserveTokens`, so pi
+     * (here and in the terminal) compacts there, mid-run included. Open sessions restart pi when idle.
+     */
+    setAutoCompact(input: AutoCompactSetting): Promise<Result<null>>;
   };
 }

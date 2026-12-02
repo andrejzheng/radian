@@ -8,11 +8,14 @@ import { IPC, MIN_LOGIN_PI_VERSION, type SessionList } from "../shared/contracts
 import { AgentHost } from "./agents/host";
 import { registerIpcHandlers } from "./ipc";
 import { LoginTerminals } from "./login/login-terminals";
+import { readPiSettings } from "./pi/compaction";
 import { locatePi } from "./pi/locator";
+import { agentDirectory } from "./pi/paths";
 import { userEnvironment } from "./platform/user-env";
 import { SessionIndex, type IndexedSessions } from "./sessions";
 import { readSessionRoot } from "./sessions/root";
 import { readStartupDefaults } from "./pi/settings";
+import { AutoCompactSettings } from "./settings";
 
 let mainWindow: BrowserWindow | undefined;
 
@@ -90,7 +93,12 @@ else {
     if (process.platform !== "darwin") app.quit();
   });
   void app.whenReady().then(async () => {
-    const scratchRoot = join(app.getPath("userData"), "scratch");
+    const userData = app.getPath("userData");
+    const scratchRoot = join(userData, "scratch");
+    const piSettingsFile = async () => {
+      const env = await userEnvironment();
+      return join(agentDirectory(env, env.HOME || homedir()), "settings.json");
+    };
     const withHome = (list: IndexedSessions): SessionList => ({ ...list, home: homedir(), scratchRoot });
     const sessions = new SessionIndex(async () => {
       const env = await userEnvironment();
@@ -108,13 +116,30 @@ else {
       spawn: (path, args, options) => spawn(path, args, { ...options, stdio: "pipe" }),
       findSession: async (file) => (await sessions.list()).sessions.find((session) => session.file === file),
       trashFile: (file) => shell.trashItem(file),
+      readPiSettings: async () => readPiSettings(await piSettingsFile()),
       onEvents: (batch) => {
         const win = mainWindow;
         if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return;
         win.webContents.send(IPC.agentsEvents, batch);
       },
     });
-    const login = new LoginTerminals({ loadRuntime: loadLoginRuntime, spawn: spawnPty, onSuccess: () => agents.refreshModels() });
+    const settings = new AutoCompactSettings({
+      settingsFile: join(userData, "settings.json"),
+      piSettingsFile,
+      models: () => agents.availableModels(),
+      reloadSessions: () => agents.reloadForSettings(),
+    });
+    const applySavedAutoCompact = () => {
+      void settings.apply().catch((error) => console.warn("[settings] could not apply auto-compact:", error));
+    };
+    const login = new LoginTerminals({
+      loadRuntime: loadLoginRuntime,
+      spawn: spawnPty,
+      onSuccess: () => {
+        agents.refreshModels();
+        applySavedAutoCompact();
+      },
+    });
     let quitting = false;
     let readyToQuit = false;
     app.on("before-quit", (event) => {
@@ -136,10 +161,11 @@ else {
         }
       }).finally(finishQuit);
     });
-    registerIpcHandlers(() => mainWindow, async () => withHome(await sessions.list()), agents, login, scratchRoot, async () => {
+    registerIpcHandlers(() => mainWindow, async () => withHome(await sessions.list()), agents, login, settings, scratchRoot, async () => {
       const env = await userEnvironment();
       return readStartupDefaults(env, env.HOME || homedir());
     });
+    applySavedAutoCompact();
     await createWindow();
     app.on("activate", () => {
       if (!quitting && !mainWindow) void createWindow();

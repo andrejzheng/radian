@@ -47,7 +47,9 @@ describe("AgentHost", () => {
   let host: AgentHost;
   let children: ChildProcessWithoutNullStreams[];
 
-  function setup({ flags = [], path = process.execPath }: { flags?: string[]; path?: string } = {}) {
+  function setup({ flags = [], path = process.execPath, readPiSettings }: {
+    flags?: string[]; path?: string; readPiSettings?: () => Promise<unknown>;
+  } = {}) {
     const env = { FAKE_PI: "1" };
     const loadRuntime = vi.fn(async () => ({ path, env }));
     let onSpawn!: (child: ChildProcessWithoutNullStreams) => void;
@@ -75,6 +77,7 @@ describe("AgentHost", () => {
       findSession,
       trashFile,
       onEvents,
+      readPiSettings,
       clock: { now: Date.now, setTimeout, clearTimeout },
       watchSessionDirectory,
     });
@@ -232,6 +235,17 @@ describe("AgentHost", () => {
       process.execPath, ["--mode", "rpc", "--no-session", "-e", bridgePath], { cwd: homedir(), env },
     );
     expect(children[0].exitCode).toBe(0);
+  });
+
+  it("queries compaction model windows in a short-lived pi without using an open session", async () => {
+    const { env, start } = setup();
+    await host.open(summary.file);
+    await expect(host.availableModels()).resolves.toEqual([
+      { provider: "fake", id: "one", name: "Model One", reasoning: true, contextWindow: 4096, input: ["text", "image"] },
+    ]);
+    expect(start).toHaveBeenNthCalledWith(2, process.execPath,
+      ["--mode", "rpc", "--no-session", "-e", bridgePath], { cwd: homedir(), env });
+    expect(children[1].exitCode).toBe(0);
   });
 
   it.each(["--no-bridge", "--bridge-template"])("refuses to send a provider prompt with %s", async (flag) => {
@@ -711,6 +725,32 @@ describe("AgentHost", () => {
     await expect(host.compact(agentId)).rejects.toThrow("Wait for pi to finish");
   });
 
+  it("reports the threshold the running pi loaded, until a settings reload picks up the new one", async () => {
+    const readPiSettings = vi.fn<() => Promise<unknown>>().mockResolvedValue({
+      compaction: { reserveTokens: 2_000, modelOverrides: { "fake/one": { reserveTokens: 1_000 } } },
+    });
+    const { events } = setup({ readPiSettings });
+    const { agentId } = await host.open(summary.file);
+    expect((await host.stats(agentId)).context?.autoCompactAt).toBe(3096);
+    await host.setModel(agentId, "fake", "two");
+    expect((await host.stats(agentId)).context?.autoCompactAt).toBe(2096);
+
+    // The file changed, but this pi still runs with what it read at start.
+    readPiSettings.mockResolvedValue({ compaction: { enabled: false } });
+    expect((await host.stats(agentId)).context).not.toHaveProperty("autoCompactPending");
+    await host.prompt(agentId, "hold");
+    host.reloadForSettings();
+    expect((await host.stats(agentId)).context).toMatchObject({ autoCompactAt: 2096, autoCompactPending: true });
+    await host.abort(agentId);
+    await vi.waitFor(() => expect(events()).toContainEqual(expect.objectContaining({ type: "host_reloaded", reason: "settings" })));
+    expect((await host.stats(agentId)).context).not.toHaveProperty("autoCompactAt");
+    expect((await host.stats(agentId)).context).not.toHaveProperty("autoCompactPending");
+
+    readPiSettings.mockRejectedValue(new Error("Settings unavailable"));
+    const other = await host.create(cwd);
+    expect((await host.stats(other.agentId)).context).not.toHaveProperty("autoCompactAt");
+  });
+
   it("refuses to compact while a sent prompt is still unanswered", async () => {
     setup();
     const { agentId } = await host.open(summary.file);
@@ -1007,7 +1047,7 @@ describe("AgentHost", () => {
     expect(onEvents.mock.calls.every(([batch]) => batch.agentId === agentId)).toBe(true);
     expect(events()).toEqual([
       { type: "host_status", status: "starting", exitReason: undefined },
-      { type: "host_reloaded", snapshot: expect.objectContaining({
+      { type: "host_reloaded", reason: "external", snapshot: expect.objectContaining({
         sessionFile: summary.file, status: "idle", messages: [history.message, outside.message],
       }) },
       { type: "host_status", status: "idle", exitReason: undefined },
@@ -1017,10 +1057,65 @@ describe("AgentHost", () => {
     await expect(host.open(summary.file)).resolves.toMatchObject({ agentId });
   });
 
-  it("notifies once while running and reloads only after agent_settled", async () => {
+  it.each(["idle", "running"])("reloads for settings when %s without an external change notice", async (status) => {
+    const { env, events, onEvents, start } = setup();
+    const { agentId } = await host.open(summary.file);
+    onEvents.mockClear();
+    if (status === "running") await host.prompt(agentId, "hold");
+
+    host.reloadForSettings();
+    if (status === "running") {
+      await vi.advanceTimersByTimeAsync(500);
+      expect(start).toHaveBeenCalledOnce();
+      expect(events().map((event) => event.type)).not.toContain("host_reloaded");
+      await host.abort(agentId);
+    }
+
+    await vi.waitFor(() => expect(events()).toContainEqual({
+      type: "host_reloaded", reason: "settings", snapshot: expect.objectContaining({ sessionFile: summary.file, status: "idle" }),
+    }));
+    const types = events().map(({ type }) => type);
+    expect(types).not.toContain("host_external_change");
+    if (status === "running") {
+      expect(types).toContain("agent_settled");
+      expect(types.indexOf("agent_settled")).toBeLessThan(types.indexOf("host_reloaded"));
+    }
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(start).toHaveBeenNthCalledWith(2, process.execPath,
+      ["--mode", "rpc", "-e", bridgePath, "--session", summary.file], { cwd, env });
+    await expect(host.open(summary.file)).resolves.toMatchObject({ agentId });
+  });
+
+  it("does not reload for settings while another writer is partway through a record", async () => {
+    const { events, start } = setup();
+    await host.open(summary.file);
+    await appendFile(summary.file, '{"type":"message","id":"half');
+    host.reloadForSettings();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(start).toHaveBeenCalledOnce();
+    expect(events().map(({ type }) => type)).not.toContain("host_reloaded");
+  });
+
+  it("waits for pi to persist a new session before reloading it for settings", async () => {
+    const { events, start } = setup();
+    const { agentId, sessionFile } = await host.create(cwd);
+    expect(existsSync(sessionFile!)).toBe(false);
+    host.reloadForSettings();
+    expect(start).toHaveBeenCalledOnce();
+
+    await host.prompt(agentId, "first");
+    await vi.waitFor(() => expect(events()).toContainEqual(expect.objectContaining({
+      type: "host_reloaded", reason: "settings",
+    })));
+    expect(existsSync(sessionFile!)).toBe(true);
+    expect(start).toHaveBeenCalledTimes(2);
+  });
+
+  it("notifies once for external changes and reloads both settings and history after agent_settled", async () => {
     const { events, onEvents, start, watchers } = setup();
     const { agentId } = await host.open(summary.file);
     await host.prompt(agentId, "hold");
+    host.reloadForSettings();
     for (const id of ["first-external", "second-external"]) {
       await appendFile(summary.file, jsonl(message(id, id)));
       await checkChange(children[0], () => watchers[0].change(basename(summary.file)));
@@ -1031,7 +1126,7 @@ describe("AgentHost", () => {
     expect(start).toHaveBeenCalledTimes(1);
 
     await expect(host.abort(agentId)).resolves.toEqual({ queued: { steering: [], followUp: [] } });
-    await vi.waitFor(() => expect(events().map((event) => event.type)).toContain("host_reloaded"));
+    await vi.waitFor(() => expect(events()).toContainEqual(expect.objectContaining({ type: "host_reloaded", reason: "external" })));
     const types = events().map((event) => event.type);
     expect(types.indexOf("host_external_change")).toBeLessThan(types.indexOf("agent_settled"));
     expect(types.indexOf("agent_settled")).toBeLessThan(types.indexOf("host_reloaded"));
@@ -1072,7 +1167,7 @@ describe("AgentHost", () => {
       await vi.advanceTimersByTimeAsync(deadline - Date.now());
     }
     await vi.waitFor(() => expect(events()).toContainEqual({
-      type: "host_reloaded", snapshot: expect.objectContaining({
+      type: "host_reloaded", reason: "external", snapshot: expect.objectContaining({
         messages: [history.message, ...outsideEntries.map((entry) => entry.message)], ui: emptyUi,
       }),
     }));
@@ -1101,7 +1196,7 @@ describe("AgentHost", () => {
 
     await checkChange(children[0], () => watchers[0].change(basename(summary.file)));
     await vi.waitFor(() => expect(events()).toContainEqual({
-      type: "host_reloaded", snapshot: expect.objectContaining({ messages: [outside.message] }),
+      type: "host_reloaded", reason: "external", snapshot: expect.objectContaining({ messages: [outside.message] }),
     }));
   });
 
@@ -1118,7 +1213,7 @@ describe("AgentHost", () => {
     await appendFile(summary.file, bytes.subarray(split));
     await checkChange(children[0], () => watchers[0].change(basename(summary.file)));
     await vi.waitFor(() => expect(events()).toContainEqual({
-      type: "host_reloaded", snapshot: expect.objectContaining({ messages: [history.message, outside.message] }),
+      type: "host_reloaded", reason: "external", snapshot: expect.objectContaining({ messages: [history.message, outside.message] }),
     }));
   });
 
@@ -1134,7 +1229,7 @@ describe("AgentHost", () => {
 
     await appendFile(summary.file, second.subarray(10));
     await checkChange(children[0], () => watchers[0].change(basename(summary.file)));
-    await vi.waitFor(() => expect(events().map((e) => e.type)).toContain("host_reloaded"));
+    await vi.waitFor(() => expect(events()).toContainEqual(expect.objectContaining({ type: "host_reloaded", reason: "external" })));
     expect(start).toHaveBeenCalledTimes(2);
   });
 

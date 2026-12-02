@@ -5,10 +5,12 @@ import type { AgentHost } from "./agents/host";
 import { loginInput } from "./login/login-input";
 import type { LoginTerminals } from "./login/login-terminals";
 import { homedir } from "node:os";
+import { parseAutoCompactSetting } from "./pi/compaction";
 import { findFd, suggestFiles } from "./pi/files";
 import { locatePi } from "./pi/locator";
 import { userEnvironment } from "./platform/user-env";
 import { createScratchDirectory } from "./scratch";
+import type { AutoCompactSettings } from "./settings";
 
 export function isTrustedSender(
   event: { sender: unknown; senderFrame: unknown },
@@ -26,6 +28,7 @@ export function registerIpcHandlers(
   listSessions: () => Promise<SessionList>,
   agents: AgentHost,
   login: LoginTerminals,
+  settings: AutoCompactSettings,
   scratchRoot: string,
   readStartupDefaults: () => Promise<StartupDefaults>,
 ): void {
@@ -51,6 +54,11 @@ export function registerIpcHandlers(
   }
 
   handle(IPC.piStatus, locatePi);
+  handle(IPC.settingsAutoCompact, async (input) => {
+    agentInput.none(input);
+    return settings.get();
+  });
+  handle(IPC.settingsSetAutoCompact, (input) => settings.apply(parseAutoCompactSetting(input)));
   handle(IPC.loginProviders, async (input) => {
     loginInput.providers(input);
     await login.requireSupported();

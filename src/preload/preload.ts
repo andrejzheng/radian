@@ -5,6 +5,10 @@ const api: RadianApi = {
   pi: {
     status: () => ipcRenderer.invoke(IPC.piStatus),
   },
+  settings: {
+    autoCompact: () => ipcRenderer.invoke(IPC.settingsAutoCompact),
+    setAutoCompact: (input) => ipcRenderer.invoke(IPC.settingsSetAutoCompact, input),
+  },
   login: {
     providers: () => ipcRenderer.invoke(IPC.loginProviders),
     start: (input) => ipcRenderer.invoke(IPC.loginStart, input),

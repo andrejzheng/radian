@@ -99,7 +99,7 @@ describe("reduce", () => {
     ]);
     const fresh = [{ role: "user", content: "from the terminal", timestamp: 3 }] as const;
     const view = reduce(stale, {
-      type: "host_reloaded",
+      type: "host_reloaded", reason: "external",
       snapshot: { status: "idle", messages: [...fresh], sessionFile: "/s.jsonl", sessionName: "Renamed", ui: { dialogs: [], statuses: {}, widgets: {} } },
     });
     expect(view).toMatchObject({ status: "idle", messages: fresh, sessionName: "Renamed", tools: {}, streaming: undefined });

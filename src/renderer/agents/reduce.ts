@@ -150,8 +150,11 @@ function describe(event: PiEvent | HostEvent): Notice | undefined {
     }
     case "host_external_change":
       return info("This session also changed outside Radian, for example in the pi terminal app. Radian will reload it when pi finishes here.");
-    case "host_reloaded":
-      return info("Reloaded with changes made outside Radian.");
+    case "host_reloaded": {
+      const e = event as Extract<HostEvent, { type: "host_reloaded" }>;
+      // A settings reload only restarts pi; the conversation is unchanged.
+      return e.reason === "external" ? info("Reloaded with changes made outside Radian.") : undefined;
+    }
     case "host_dialog_closed": {
       const e = event as Extract<HostEvent, { type: "host_dialog_closed" }>;
       return e.reason === "expired" ? info("An extension stopped waiting for an answer, so pi used its default.") : undefined;

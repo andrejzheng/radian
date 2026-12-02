@@ -51,6 +51,12 @@ export async function appendSessionName(file: string, name: string): Promise<voi
   await appendFile(file, `${separator}${JSON.stringify(entry)}\n`);
 }
 
+/** Whether the file ends on a complete line, so no other writer is partway through a record. */
+export async function endsWithNewline(file: string): Promise<boolean> {
+  const { size } = await stat(file);
+  return size === 0 || (await lastByte(file, size)) === "\n";
+}
+
 async function lastByte(file: string, size: number): Promise<string> {
   const handle = await open(file, "r");
   try {
