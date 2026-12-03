@@ -151,6 +151,8 @@ function ContextMeter({ view, stats }: { view: AgentView; stats?: SessionStats }
 
 const WINDOW_PRESETS = [200_000, 400_000];
 const PERCENT_PRESETS = [50, 70];
+/** Claude Code's auto mode compacts 1M-window models near 400k (server-tuned, Dec 2026). */
+const CLAUDE_CODE_WINDOW = 400_000;
 
 /** Chooses when pi compacts automatically, for every session (like Claude Code's /autocompact). */
 function AutoCompactControl() {
@@ -197,7 +199,7 @@ function AutoCompactControl() {
           </DropdownMenuTrigger>
           <DropdownMenuContent
             align="end"
-            className="w-56"
+            className="w-64"
             finalFocus={() => {
               const returnFocus = !customRequested.current;
               customRequested.current = false;
@@ -210,7 +212,12 @@ function AutoCompactControl() {
             >
               {options.map((option) => (
                 <DropdownMenuRadioItem key={JSON.stringify(option)} value={JSON.stringify(option)} closeOnClick>
-                  {autoCompactLabel(option)}
+                  <span className="whitespace-nowrap">{autoCompactLabel(option)}</span>
+                  {option.kind === "window" && option.tokens === CLAUDE_CODE_WINDOW && (
+                    <span className="ml-auto text-xs whitespace-nowrap text-muted-foreground">
+                      Claude Code default
+                    </span>
+                  )}
                 </DropdownMenuRadioItem>
               ))}
             </DropdownMenuRadioGroup>
