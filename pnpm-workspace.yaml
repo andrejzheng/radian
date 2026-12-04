@@ -1,6 +1,9 @@
 allowBuilds:
   electron: true
   node-pty: true
+  # appdmg (DMG maker) needs these two native modules.
+  fs-xattr: true
+  macos-alias: true
 # @electron-forge depends on @electron/node-gyp from a git URL.
 blockExoticSubdeps: false
 nodeLinker: hoisted
