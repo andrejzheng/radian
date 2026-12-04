@@ -1,9 +1,10 @@
 {
   "name": "radian",
   "productName": "Radian",
-  "version": "0.1.0",
+  "version": "0.1.0-beta",
   "description": "Desktop app for the pi coding agent.",
   "license": "MIT",
+  "repository": "github:andrejzheng/radian",
   "private": true,
   "main": ".vite/build/main.js",
   "scripts": {
@@ -13,7 +14,8 @@
     "typecheck": "tsc -p tsconfig.main.json && tsc -p tsconfig.preload.json && tsc -p tsconfig.renderer.json && tsc -p tsconfig.shared.json",
     "test": "vitest run",
     "probe:pi": "node scripts/probe-pi.mjs",
-    "check": "pnpm typecheck && pnpm test && pnpm package"
+    "check": "pnpm typecheck && pnpm test && pnpm package",
+    "release": "RADIAN_RELEASE=1 electron-forge make --arch=arm64"
   },
   "dependencies": {
     "@base-ui/react": "1.8.0",
@@ -34,10 +36,12 @@
     "shell-env": "4.0.3",
     "streamdown": "2.8.1",
     "tailwind-merge": "3.6.0",
+    "update-electron-app": "3.3.0",
     "zustand": "5.0.14"
   },
   "devDependencies": {
     "@electron-forge/cli": "7.11.2",
+    "@electron-forge/maker-dmg": "7.11.2",
     "@electron-forge/maker-zip": "7.11.2",
     "@electron-forge/plugin-auto-unpack-natives": "7.11.2",
     "@electron-forge/plugin-fuses": "7.11.2",

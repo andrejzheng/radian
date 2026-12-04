@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { spawn as spawnPty } from "node-pty";
 import semver from "semver";
+import { makeUserNotifier, updateElectronApp } from "update-electron-app";
 import { IPC, MIN_LOGIN_PI_VERSION, type SessionList } from "../shared/contracts";
 import { AgentHost } from "./agents/host";
 import { registerIpcHandlers } from "./ipc";
@@ -93,6 +94,18 @@ else {
     if (process.platform !== "darwin") app.quit();
   });
   void app.whenReady().then(async () => {
+    // Checks GitHub Releases through update.electronjs.org. Only Developer ID builds can apply
+    // an update: Squirrel rejects a download whose signature differs from the running app.
+    if (RADIAN_RELEASE_BUILD) {
+      const notifyUser = makeUserNotifier();
+      const { stopUpdates } = updateElectronApp({
+        onNotifyUser: (info) => {
+          // A later poll that finds the same staged update clears it, leaving Restart inert.
+          stopUpdates();
+          notifyUser(info);
+        },
+      });
+    }
     const userData = app.getPath("userData");
     const scratchRoot = join(userData, "scratch");
     const piSettingsFile = async () => {
