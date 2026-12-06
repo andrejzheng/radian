@@ -1,6 +1,7 @@
-import { IconPlus, IconSearch } from "@tabler/icons-react";
+import { IconPlus, IconPuzzle, IconSearch } from "@tabler/icons-react";
 import type { ReactNode } from "react";
 import { useAgents } from "@/stores/agents";
+import { useLayout } from "@/stores/layout";
 import { cn } from "@/utils/cn";
 import { SessionList } from "./session-list";
 
@@ -34,14 +35,26 @@ function NavItem({
 
 export function Sidebar() {
   const startNew = useAgents((s) => s.startNew);
-  const onNew = useAgents((s) => !s.active && !s.opening);
+  const view = useLayout((s) => s.view);
+  const showView = useLayout((s) => s.showView);
+  const onNew = useAgents((s) => !s.active && !s.opening) && view === "chat";
   return (
     <aside className="flex w-64 shrink-0 flex-col border-r border-border bg-sidebar">
       {/* Leaves room for the macOS traffic lights. */}
       <div className="app-drag h-12 shrink-0" />
       <nav className="flex flex-col gap-0.5 px-2">
-        <NavItem icon={<IconPlus />} label="New" selected={onNew} onClick={() => startNew()} />
+        <NavItem icon={<IconPlus />} label="New" selected={onNew} onClick={() => {
+            startNew();
+            showView("chat");
+          }}
+        />
         <NavItem icon={<IconSearch />} label="Search" />
+        <NavItem
+          icon={<IconPuzzle />}
+          label="Extensions"
+          selected={view === "extensions"}
+          onClick={() => showView("extensions")}
+        />
       </nav>
       <div className="mt-5 px-4 pb-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
         Projects

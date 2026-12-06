@@ -7,6 +7,7 @@ import {
   type RadianApi,
   type UiAnswer,
 } from "../shared/contracts";
+import { isValidNpmPackageName } from "./pi/packages";
 
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 
@@ -117,6 +118,27 @@ export const agentInput = {
   /** For commands that take no input. */
   none(input: unknown): void {
     if (input !== undefined) throw new Error("This command does not take any input");
+  },
+};
+
+export const packageInput = {
+  setEnabled(input: unknown): { source: string; enabled: boolean } {
+    const record = readObject(input, ["source", "enabled"]);
+    if (typeof record.enabled !== "boolean") throw new Error('"enabled" must be a boolean');
+    return { source: readString(record, "source"), enabled: record.enabled };
+  },
+  install(input: unknown): { name: string } {
+    const { name } = readStrings(input, "name");
+    if (!isValidNpmPackageName(name)) throw new Error('"name" must be a valid npm package name');
+    return { name };
+  },
+  remove: (input: unknown) => readStrings(input, "source"),
+  search(input: unknown): { query: string; from: number } {
+    const { query, from } = readObject(input, ["query", "from"]);
+    if (typeof query !== "string" || query.length > 200) throw new Error('"query" must be a string of at most 200 characters');
+    if (typeof from !== "number" || !Number.isInteger(from) || from < 0 || from > 10_000)
+      throw new Error('"from" must be a whole number between 0 and 10000');
+    return { query, from };
   },
 };
 

@@ -116,6 +116,13 @@ pi --mode rpc（用户安装的 pi）
    - 界面照 Claude Code：用量到阈值前 20k（小窗口按 15%）才显示"N% until auto-compact"和 Compact 按钮，平时只显示进度条和阈值刻度；`/compact` 随时可用。面板的阈值按这个 pi 启动前读到的设置计算（pi 只在启动时读设置），改了设置、会话还没重启时，显示的仍是它实际在用的旧值。
    - 限制：项目级 `.pi/settings.json` 不在计算之内（项目里更严的 reserve 会被用户级的模型值盖过，面板显示的阈值也不含项目设置）；只由项目扩展注册的模型不在模型列表里，不会被写入。见"待确认"。
 
+12. **包管理（侧栏 Extensions）只管 pi 的用户级设置**，参照 VS Code 扩展面板：Installed 列出已装的包，整包开关、删除；Browse 浏览 pi 包市场并安装。
+   - 列表：pi 的包解析规则（来源、筛选、作用域、哪些资源实际加载）只在 pi 里，所以由桥接扩展的内部命令 `radian-packages` 调用 pi 公开导出的 `DefaultPackageManager.resolve()` / `listConfiguredPackages()`，和 `pi config` 用的是同一套。查询进程用 `--no-extensions` 启动，并设 `PI_OFFLINE=1`：RPC 启动时 pi 会自动安装缺失的包，列表绝不能触发安装。没装上的包由桥接标出，pi 下次正常启动时会自己装。
+   - 开关：pi 没有非交互的开关命令，`pi config` 是 TUI。Radian 按 pi 文档写明的格式，用 pi 的同一把锁改用户级 `settings.json` 的 `packages`：关 = 对象形式且 extensions/skills/prompts/themes 都是 `[]`；开 = 还原成字符串 source。所以重新打开会丢掉用户在 `pi config` 里对单个资源的筛选，界面对这类包标"Custom selection"并说明。包以外的资源（`~/.pi/agent/extensions` 等）只展示，开关仍在 `pi config`。
+   - 安装和删除直接运行 pi 的公开命令 `pi install npm:<名称>`、`pi remove <source>`（参数数组，不经 shell）；安装只接受合法的 npm 包名，删除和开关只接受当前列表里的 source。同一时间只跑一个改动。
+   - 市场数据：pi.dev/packages 还没有公开 API（`/api/*` 保留），它列的是 npm 上带 `pi-package` 关键词的包。Radian 在主进程查 npm 官方搜索接口（`keywords:pi-package`），排序和数量与 pi.dev 不完全一致，页面上给出 pi.dev 链接。安装前的确认框提醒包会以用户的权限运行代码。
+   - 每次改动后调 `reloadForSettings()`：空闲会话原地重启加载新的包，运行中的等这一轮结束；New 界面的命令列表重新读取。
+
 ## Renderer
 
 ### 布局
@@ -124,7 +131,7 @@ pi --mode rpc（用户安装的 pi）
 
 | 区域 | 内容 | 数据来源 |
 |---|---|---|
-| 左侧栏 | 新建会话、搜索；会话按项目（cwd）分组 | SessionIndex。pi 的会话目录本身就按 cwd 分好了 |
+| 左侧栏 | 新建会话、搜索、Extensions（包管理）；会话按项目（cwd）分组 | SessionIndex。pi 的会话目录本身就按 cwd 分好了 |
 | 中间 | 标题栏、对话流、底部输入框（模型和思考程度选择器放在输入框下方） | RPC 事件；`set_model`、`set_thinking_level` |
 | 右侧检查面板 | 环境（pi 版本和路径、工作目录）、上下文用量、本轮改动的文件 | PiLocator；`get_session_stats`；工具调用结果 |
 
@@ -169,6 +176,9 @@ pi --mode rpc（用户安装的 pi）
 - **会话很多时的索引性能**：先做全量扫描，慢了再加缓存。
 - **自动压缩和项目级设置（以后做）**：Radian 计算和写入阈值时只看 pi 的用户级设置。项目里配置了 `compaction` 或用扩展注册模型的用户，项目阈值可能被盖过或没被覆盖。要做时需要读已信任项目的 `.pi/settings.json`，按 pi 的合并规则算出有效值，或请 pi 在 RPC 里暴露有效的压缩设置。
 - **预压缩（以后做）**：Claude Code 在用量到窗口约 80% 时，由客户端在后台先调一次模型生成摘要（服务端只下发开关和比例），到压缩阈值时直接换上，用户不用等。pi 的压缩在 pi 进程里执行，RPC 没有"交一份现成摘要"的入口；可行做法是在桥接扩展里提前生成，在 `session_before_compact` 里返回自定义的压缩结果。
+
+- **项目级包和内置扩展（以后做）**：Extensions 面板只管用户级 `packages`。项目 `.pi/settings.json` 里的包要先信任项目才加载，暂不展示；pi 的内置扩展（`builtin:mcp` 等）的开关也还在 `pi config`。
+- **市场数据源**：pi.dev 开放包目录 API 后，改用它（类型标签、排序和 pi.dev 一致）。
 
 ## 参考
 

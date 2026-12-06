@@ -278,6 +278,75 @@ export interface StopResult {
   error?: string;
 }
 
+/** What a pi package (or a resource outside any package) contributes. */
+export type PackageResourceType = "extension" | "skill" | "prompt" | "theme";
+
+export interface PackageResource {
+  type: PackageResourceType;
+  /** Absolute path pi resolved. */
+  path: string;
+  /** Whether pi loads it under the current settings. */
+  enabled: boolean;
+}
+
+/** A package in pi's user settings (`packages`), as pi itself resolves it. */
+export interface InstalledPackage {
+  /** The source exactly as written in settings, e.g. `npm:pi-web-access`; the key for every package command. */
+  source: string;
+  /** Where pi installed it; absent when the install failed or the source is a missing local path. */
+  installedPath?: string;
+  /** From the package's package.json. */
+  name?: string;
+  version?: string;
+  description?: string;
+  /** True when pi loads at least one of its resources. */
+  enabled: boolean;
+  /**
+   * The settings entry narrows what loads (object form with filters) without switching everything
+   * off, as `pi config` does for single resources. Enabling the whole package drops those filters.
+   */
+  partial: boolean;
+  resources: PackageResource[];
+  /**
+   * False for a package that is a single extension file: pi loads it directly and ignores resource
+   * filters, so it can only be removed.
+   */
+  toggleable: boolean;
+}
+
+/** pi's user-level packages and resources, resolved without installing anything. */
+export interface PackageListing {
+  packages: InstalledPackage[];
+  /** Resources configured or discovered outside packages (`~/.pi/agent/extensions`, `extensions` setting). Shown only. */
+  local: PackageResource[];
+  /** Configured packages pi could not resolve because they are not installed. */
+  installFailures: { source: string; message: string }[];
+}
+
+/** A package in the pi package gallery (npm packages with the `pi-package` keyword). */
+export interface MarketPackage {
+  /** npm package name; installs as `npm:<name>`. */
+  name: string;
+  version: string;
+  description?: string;
+  publisher?: string;
+  monthlyDownloads?: number;
+  /** ISO 8601, latest publish. */
+  updated: string;
+  npmUrl: string;
+  repositoryUrl?: string;
+}
+
+export interface MarketPage {
+  total: number;
+  items: MarketPackage[];
+  /** Offset of the next page in npm's results; entries Radian skipped still count. */
+  next: number;
+}
+
+/** Results per market page. */
+export const MARKET_PAGE_SIZE = 50;
+
 /** Host-level changes Radian adds next to pi's own session events. */
 export type HostEvent =
   | { type: "host_status"; status: AgentStatus; exitReason?: string }
@@ -355,6 +424,11 @@ export const IPC = {
   agentsEvents: "agents:events",
   settingsAutoCompact: "settings:auto-compact",
   settingsSetAutoCompact: "settings:set-auto-compact",
+  packagesList: "packages:list",
+  packagesSetEnabled: "packages:set-enabled",
+  packagesInstall: "packages:install",
+  packagesRemove: "packages:remove",
+  marketSearch: "market:search",
 } as const;
 
 export interface RadianApi {
@@ -448,6 +522,24 @@ export interface RadianApi {
     close(input: { agentId: string }): Promise<Result<null>>;
     /** Returns an unsubscribe function. */
     onEvents(callback: (batch: AgentEventBatch) => void): () => void;
+  };
+  /**
+   * pi packages in the user settings. Listing asks pi to resolve them (never installs); install and
+   * remove run pi's own `pi install` / `pi remove`. Every change makes open sessions reload pi
+   * (idle ones now, running ones after their turn).
+   */
+  packages: {
+    list(): Promise<Result<PackageListing>>;
+    /** Loads all or none of a listed package's resources by rewriting its settings entry. */
+    setEnabled(input: { source: string; enabled: boolean }): Promise<Result<null>>;
+    /** `pi install npm:<name>`; `name` must be a valid npm package name. */
+    install(input: { name: string }): Promise<Result<null>>;
+    /** `pi remove <source>`; only sources in the current listing. */
+    remove(input: { source: string }): Promise<Result<null>>;
+  };
+  market: {
+    /** Searches npm for `pi-package` packages; `from` is the offset in results. */
+    search(input: { query: string; from: number }): Promise<Result<MarketPage>>;
   };
   settings: {
     autoCompact(): Promise<Result<AutoCompactSetting>>;

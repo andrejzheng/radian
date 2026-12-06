@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agentInput } from "./agent-input";
+import { agentInput, packageInput } from "./agent-input";
 
 describe("agent IPC input", () => {
   it("accepts the contract shapes and preserves string values", () => {
@@ -105,5 +105,36 @@ describe("agent IPC input", () => {
     [{ extra: undefined }, "unexpected field"],
   ])("rejects invalid branch navigation fields %j", (invalid, field) => {
     expect(() => agentInput.navigate({ agentId: "a", targetId: "entry", ...invalid })).toThrow(field);
+  });
+});
+
+describe("package IPC input", () => {
+  it("preserves exact sources and accepts an empty market query", () => {
+    const source = "./My Package";
+    expect(packageInput.setEnabled({ source, enabled: false })).toStrictEqual({ source, enabled: false });
+    expect(packageInput.remove({ source })).toStrictEqual({ source });
+    expect(packageInput.install({ name: "@scope/tools" })).toStrictEqual({ name: "@scope/tools" });
+    expect(packageInput.search({ query: "", from: 0 })).toStrictEqual({ query: "", from: 0 });
+    const page = { query: "x".repeat(200), from: 10_000 };
+    expect(packageInput.search(page)).toStrictEqual(page);
+  });
+
+  it("rejects malformed mutations and input to a no-argument command", () => {
+    expect(() => agentInput.none({ source: "npm:foo" })).toThrow("does not take any input");
+    expect(() => packageInput.setEnabled({ source: "npm:foo" })).toThrow('"enabled"');
+    expect(() => packageInput.setEnabled({ source: "npm:foo", enabled: "true" })).toThrow('"enabled"');
+    expect(() => packageInput.setEnabled({ source: "", enabled: true })).toThrow('"source"');
+    expect(() => packageInput.install({ name: "foo@latest" })).toThrow("valid npm package name");
+    expect(() => packageInput.install({ name: "foo", local: true })).toThrow("unexpected field");
+    expect(() => packageInput.remove({ source: " " })).toThrow('"source"');
+    expect(() => packageInput.remove({ source: "npm:foo", local: true })).toThrow("unexpected field");
+  });
+
+  it.each([undefined, "1", -1, 0.5, 10_001, NaN, Infinity])("rejects invalid offsets %j", (from) => {
+    expect(() => packageInput.search({ query: "", from })).toThrow('"from"');
+  });
+
+  it.each([undefined, null, false, "q".repeat(201)])("rejects invalid queries %j", (query) => {
+    expect(() => packageInput.search({ query, from: 0 })).toThrow('"query"');
   });
 });

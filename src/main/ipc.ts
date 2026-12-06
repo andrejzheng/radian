@@ -1,6 +1,6 @@
-import { dialog, ipcMain, type BrowserWindow } from "electron";
-import { IPC, type Result, type SessionList, type StartupDefaults } from "../shared/contracts";
-import { agentInput } from "./agent-input";
+import { dialog, ipcMain, net, type BrowserWindow } from "electron";
+import { IPC, type InstalledPackage, type Result, type SessionList, type StartupDefaults } from "../shared/contracts";
+import { agentInput, packageInput } from "./agent-input";
 import type { AgentHost } from "./agents/host";
 import { loginInput } from "./login/login-input";
 import type { LoginTerminals } from "./login/login-terminals";
@@ -8,6 +8,7 @@ import { homedir } from "node:os";
 import { parseAutoCompactSetting } from "./pi/compaction";
 import { findFd, suggestFiles } from "./pi/files";
 import { locatePi } from "./pi/locator";
+import { runPiPackageCommand, searchMarket, setPackageEnabled } from "./pi/packages";
 import { userEnvironment } from "./platform/user-env";
 import { createScratchDirectory } from "./scratch";
 import type { AutoCompactSettings } from "./settings";
@@ -31,6 +32,10 @@ export function registerIpcHandlers(
   settings: AutoCompactSettings,
   scratchRoot: string,
   readStartupDefaults: () => Promise<StartupDefaults>,
+  { piSettingsFile, loadPiRuntime }: {
+    piSettingsFile: () => Promise<string>;
+    loadPiRuntime: () => Promise<{ path: string; env: NodeJS.ProcessEnv }>;
+  },
 ): void {
   function handle(channel: string, fn: (input: unknown, window: BrowserWindow) => Promise<unknown>): void {
     ipcMain.handle(channel, async (event, ...args: unknown[]): Promise<Result<unknown>> => {
@@ -59,6 +64,46 @@ export function registerIpcHandlers(
     return settings.get();
   });
   handle(IPC.settingsSetAutoCompact, (input) => settings.apply(parseAutoCompactSetting(input)));
+  let packageChanges = Promise.resolve<null>(null);
+  function changePackages(change: () => Promise<void>): Promise<null> {
+    const operation = packageChanges.then(async () => {
+      await change();
+      agents.reloadForSettings();
+      return null;
+    });
+    packageChanges = operation.catch(() => null);
+    return operation;
+  }
+  async function requireUserPackage(source: string): Promise<InstalledPackage> {
+    const { packages } = await agents.packages();
+    const pkg = packages.find((p) => p.source === source);
+    if (!pkg) throw new Error(`Package "${source}" is not in pi's user settings.`);
+    return pkg;
+  }
+  handle(IPC.packagesList, async (input) => {
+    agentInput.none(input);
+    return agents.packages();
+  });
+  handle(IPC.packagesSetEnabled, (input) => {
+    const { source, enabled } = packageInput.setEnabled(input);
+    return changePackages(async () => {
+      if (!(await requireUserPackage(source)).toggleable)
+        throw new Error(`pi loads "${source}" as a single file and cannot switch it off; remove it instead.`);
+      setPackageEnabled(await piSettingsFile(), source, enabled);
+    });
+  });
+  handle(IPC.packagesInstall, (input) => {
+    const { name } = packageInput.install(input);
+    return changePackages(async () => runPiPackageCommand(loadPiRuntime, await piSettingsFile(), "install", name));
+  });
+  handle(IPC.packagesRemove, (input) => {
+    const { source } = packageInput.remove(input);
+    return changePackages(async () => {
+      await requireUserPackage(source);
+      await runPiPackageCommand(loadPiRuntime, await piSettingsFile(), "remove", source);
+    });
+  });
+  handle(IPC.marketSearch, (input) => searchMarket(packageInput.search(input), net.fetch));
   handle(IPC.loginProviders, async (input) => {
     loginInput.providers(input);
     await login.requireSupported();

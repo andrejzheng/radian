@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { lockSync } from "proper-lockfile";
@@ -161,11 +161,17 @@ export function readPiSettings(file: string): unknown {
 }
 
 /** A failed write must not leave pi's settings truncated, so write aside and rename over. */
-function replaceFile(file: string, text: string): void {
-  const temporary = `${file}.${process.pid}.radian.tmp`;
+/**
+ * Atomically replaces pi's settings text. A symlinked settings file (dotfiles) stays a link: the
+ * file it points to is replaced, keeping its permissions.
+ */
+export function replaceFile(file: string, text: string): void {
+  const target = existsSync(file) ? realpathSync(file) : file;
+  const temporary = `${target}.${process.pid}.radian.tmp`;
   try {
     writeFileSync(temporary, text);
-    renameSync(temporary, file);
+    if (existsSync(target)) chmodSync(temporary, statSync(target).mode & 0o7777);
+    renameSync(temporary, target);
   } finally {
     rmSync(temporary, { force: true });
   }
