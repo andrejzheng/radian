@@ -466,6 +466,9 @@ export const useAgents = create<AgentsState>((set, get) => {
         // A run sends the edit (or pi was reloaded under it); either way there is nothing to cancel.
         if (s.editing[batch.agentId] && batch.events.some((e) => e.type === "agent_start" || e.type === "host_reloaded"))
           next.editing = { ...s.editing, [batch.agentId]: undefined };
+        // A reloaded pi may load different extensions (packages switched on or off); list its commands again.
+        if (s.commands[batch.agentId] && batch.events.some((e) => e.type === "host_reloaded"))
+          next.commands = { ...s.commands, [batch.agentId]: undefined };
         const kept = s.queuedImages[batch.agentId];
         // Once a run settles, pi has delivered whatever is no longer queued; drop those images.
         if (!kept?.length || !batch.events.some((e) => e.type === "agent_settled")) return next;

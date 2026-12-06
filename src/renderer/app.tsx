@@ -3,13 +3,14 @@ import { Conversation } from "./components/shell/conversation";
 import { LoginDialog } from "./components/login/login-dialog";
 import { Inspector } from "./components/shell/inspector";
 import { Sidebar } from "./components/shell/sidebar";
+import { ExtensionsPage } from "./components/extensions/extensions-page";
 import { useLayout } from "./stores/layout";
 import { usePi } from "./stores/pi";
 import { useAgents } from "./stores/agents";
 import { useSessions } from "./stores/sessions";
 
 export function App() {
-  const { sidebar, inspector } = useLayout();
+  const { sidebar, inspector, view } = useLayout();
   const check = usePi((s) => s.check);
   useEffect(() => {
     void check();
@@ -31,8 +32,12 @@ export function App() {
   return (
     <div className="flex h-full">
       {sidebar && <Sidebar />}
-      <Conversation />
-      {inspector && <Inspector />}
+      {/* Conversation stays mounted so a pending send in the composer survives a visit to Extensions. */}
+      <div className={view === "chat" ? "contents" : "hidden"}>
+        <Conversation />
+      </div>
+      {view === "extensions" && <ExtensionsPage />}
+      {inspector && view === "chat" && <Inspector />}
       <LoginDialog />
     </div>
   );

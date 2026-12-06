@@ -250,6 +250,24 @@ function prompt(command) {
   if (command.images || command.message.startsWith("/radian-"))
     write({ type: "test_prompt", message: command.message, images: command.images });
   const [commandName] = command.message.split(" ", 1);
+  if (commandName === "/radian-packages" && commands.has("radian-packages")) {
+    const requestId = command.message.slice(commandName.length).trim();
+    const resource = { type: "extension", path: join(process.cwd(), "example.js"), enabled: true, metadata: "omit" };
+    const listing = {
+      packages: [{
+        source: "npm:example", name: "example", enabled: true, partial: false, toggleable: true,
+        resources: [resource], details: "omit",
+      }],
+      local: args.includes("--invalid-packages") ? [{ ...resource, enabled: "true" }] : [],
+      installFailures: [{ source: "npm:missing", message: "Not installed", scope: "omit" }],
+      details: "omit",
+    };
+    write({
+      type: "extension_ui_request", id: randomUUID(), method: "setStatus", statusKey: "radian-bridge",
+      statusText: JSON.stringify({ requestId, status: "ok", listing }),
+    }, response(command, { disposition: "handled" }));
+    return;
+  }
   if (["/radian-providers", "/radian-refresh-models"].includes(commandName)) {
     const bridge = commands.get(commandName.slice(1));
     if (bridge) {

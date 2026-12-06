@@ -75,7 +75,11 @@ async function createWindow(): Promise<void> {
   win.once("closed", () => {
     if (mainWindow === win) mainWindow = undefined;
   });
-  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    // Links in the app (npm, pi.dev, package sources) open in the default browser; nothing opens inside Radian.
+    if (url.startsWith("https://") && URL.canParse(url)) void shell.openExternal(url);
+    return { action: "deny" };
+  });
   win.webContents.on("will-navigate", (event) => {
     // Vite may reload the exact dev entry while modules load; block anything else.
     if (!developmentUrl || event.url !== developmentUrl) event.preventDefault();
@@ -177,7 +181,7 @@ else {
     registerIpcHandlers(() => mainWindow, async () => withHome(await sessions.list()), agents, login, settings, scratchRoot, async () => {
       const env = await userEnvironment();
       return readStartupDefaults(env, env.HOME || homedir());
-    });
+    }, { piSettingsFile, loadPiRuntime });
     applySavedAutoCompact();
     await createWindow();
     app.on("activate", () => {

@@ -10,6 +10,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useLayout } from "@/stores/layout";
 import { useAgents } from "@/stores/agents";
 import { displayPath, isScratch, projectLabel, sessionTitle, useSessions } from "@/stores/sessions";
 import { cn } from "@/utils/cn";
@@ -43,9 +44,9 @@ function groupByProject(sessions: SessionSummary[], home: string | undefined, sc
 }
 
 function SessionRow({ session }: { session: SessionSummary }) {
-  const selected = useAgents(
-    (s) => s.opening === session.file || (!!s.active && s.agents[s.active]?.sessionFile === session.file),
-  );
+  const chat = useLayout((s) => s.view === "chat");
+  const selected =
+    useAgents((s) => s.opening === session.file || (!!s.active && s.agents[s.active]?.sessionFile === session.file)) && chat;
   const open = useAgents((s) => s.open);
   const [menuOpen, setMenuOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -84,7 +85,10 @@ function SessionRow({ session }: { session: SessionSummary }) {
     >
       <button
         type="button"
-        onClick={() => void open(session.file)}
+        onClick={() => {
+          useLayout.getState().showView("chat");
+          void open(session.file);
+        }}
         title={title}
         className={cn(
           "flex h-8 w-full items-center gap-2 rounded-md pr-2 pl-7 text-left text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
@@ -275,7 +279,10 @@ function ProjectGroup({ project, home }: { project: Project; home?: string }) {
         </button>
         <button
           type="button"
-          onClick={() => startNew(project.cwd)}
+          onClick={() => {
+            useLayout.getState().showView("chat");
+            startNew(project.cwd);
+          }}
           title={`New session in ${project.label}`}
           aria-label={`New session in ${project.label}`}
           className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 outline-none group-hover/project:opacity-100 hover:bg-secondary hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50"

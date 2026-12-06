@@ -237,6 +237,34 @@ describe("AgentHost", () => {
     expect(children[0].exitCode).toBe(0);
   });
 
+  it("always lists packages in an offline query process and only forwards contract fields", async () => {
+    const { env, start } = setup();
+    await host.open(summary.file);
+    await expect(host.packages()).resolves.toStrictEqual({
+      packages: [{
+        source: "npm:example", name: "example", enabled: true, partial: false, toggleable: true,
+        resources: [{ type: "extension", path: join(homedir(), "example.js"), enabled: true }],
+      }],
+      local: [],
+      installFailures: [{ source: "npm:missing", message: "Not installed" }],
+    });
+    expect(start).toHaveBeenNthCalledWith(2, process.execPath,
+      ["--mode", "rpc", "--no-session", "--no-extensions", "-e", bridgePath], { cwd: homedir(), env: { ...env, PI_OFFLINE: "1" } });
+    expect(children[1].exitCode).toBe(0);
+    expect((await host.startupCatalog()).commands.map(({ name }) => name)).not.toContain("radian-packages");
+    expect(start).toHaveBeenNthCalledWith(3, process.execPath,
+      ["--mode", "rpc", "--no-session", "-e", bridgePath], { cwd: homedir(), env: { FAKE_PI: "1" } });
+  });
+
+  it.each([
+    ["--bridge-template", "pi did not load the Radian bridge"],
+    ["--invalid-packages", "invalid package list"],
+  ])("rejects a package query with %s and closes its process", async (flag, message) => {
+    setup({ flags: [flag] });
+    await expect(host.packages()).rejects.toThrow(message);
+    expect(children[0].exitCode).toBe(0);
+  });
+
   it("queries compaction model windows in a short-lived pi without using an open session", async () => {
     const { env, start } = setup();
     await host.open(summary.file);

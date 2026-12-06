@@ -11,6 +11,8 @@ import type {
   HostEvent,
   LoginProvider,
   ModelChoices,
+  PackageListing,
+  PackageResource,
   SessionSummary,
   PromptImage,
   CompactResult,
@@ -36,6 +38,7 @@ const BATCH_DELAY_MS = 16;
 const IDLE_TIMEOUT_MS = 10 * 60_000;
 const NAVIGATE_COMMAND = "radian-navigate";
 const PROVIDERS_COMMAND = "radian-providers";
+const PACKAGES_COMMAND = "radian-packages";
 const REFRESH_MODELS_COMMAND = "radian-refresh-models";
 const BRIDGE_STATUS_KEY = "radian-bridge";
 
@@ -114,6 +117,53 @@ function publicModel({ id, name, provider, reasoning, contextWindow, input }: Pi
   return { id, name, provider, reasoning, contextWindow, input: Array.isArray(input) ? input : ["text"] };
 }
 
+const INVALID_PACKAGE_LIST = "The Radian bridge returned an invalid package list.";
+
+function packageRecord(input: unknown): Record<string, unknown> {
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error(INVALID_PACKAGE_LIST);
+  return input as Record<string, unknown>;
+}
+
+function packageResource(input: unknown): PackageResource {
+  const { type, path, enabled } = packageRecord(input);
+  if ((type !== "extension" && type !== "skill" && type !== "prompt" && type !== "theme") ||
+      typeof path !== "string" || !isAbsolute(path) || typeof enabled !== "boolean")
+    throw new Error(INVALID_PACKAGE_LIST);
+  return { type, path, enabled };
+}
+
+function publicPackageListing(input: unknown): PackageListing {
+  const { packages, local, installFailures } = packageRecord(input);
+  if (!Array.isArray(packages) || !Array.isArray(local) || !Array.isArray(installFailures))
+    throw new Error(INVALID_PACKAGE_LIST);
+  return {
+    packages: packages.map((input: unknown) => {
+      const { source, enabled, partial, resources, toggleable, installedPath, name, version, description } = packageRecord(input);
+      if (typeof source !== "string" || !source.trim() || typeof enabled !== "boolean" ||
+          typeof partial !== "boolean" || typeof toggleable !== "boolean" || !Array.isArray(resources) ||
+          (installedPath !== undefined && typeof installedPath !== "string") ||
+          (name !== undefined && typeof name !== "string") ||
+          (version !== undefined && typeof version !== "string") ||
+          (description !== undefined && typeof description !== "string"))
+        throw new Error(INVALID_PACKAGE_LIST);
+      return {
+        source, enabled, partial, toggleable, resources: resources.map(packageResource),
+        ...(installedPath !== undefined ? { installedPath } : {}),
+        ...(name !== undefined ? { name } : {}),
+        ...(version !== undefined ? { version } : {}),
+        ...(description !== undefined ? { description } : {}),
+      };
+    }),
+    local: local.map(packageResource),
+    installFailures: installFailures.map((input: unknown) => {
+      const { source, message } = packageRecord(input);
+      if (typeof source !== "string" || !source.trim() || typeof message !== "string")
+        throw new Error(INVALID_PACKAGE_LIST);
+      return { source, message };
+    }),
+  };
+}
+
 async function listModels(rpc: RpcClient): Promise<PiModel[]> {
   const { models } = await rpc.request<{ models: PiModel[] }>("get_available_models");
   return models;
@@ -128,7 +178,7 @@ interface RpcCommand {
 }
 
 /** Commands the Radian bridge registers for its own use; never offered to the user. */
-const BRIDGE_COMMANDS = new Set([NAVIGATE_COMMAND, PROVIDERS_COMMAND, REFRESH_MODELS_COMMAND]);
+const BRIDGE_COMMANDS = new Set([NAVIGATE_COMMAND, PROVIDERS_COMMAND, PACKAGES_COMMAND, REFRESH_MODELS_COMMAND]);
 
 async function listCommands(rpc: RpcClient): Promise<RpcCommand[]> {
   const { commands } = await rpc.request<{ commands: (Omit<RpcCommand, "scope"> & { sourceInfo?: { scope?: string } })[] }>("get_commands");
@@ -494,6 +544,16 @@ export class AgentHost {
     return this.withQueryProcess(query);
   }
 
+  async packages(): Promise<PackageListing> {
+    this.requireAvailable();
+    return this.withQueryProcess(async (rpc) => {
+      if (!await this.hasBridge(rpc, PACKAGES_COMMAND).catch(() => false))
+        throw new Error("Listing packages is unavailable because pi did not load the Radian bridge.");
+      const { listing } = await this.runBridge(rpc, PACKAGES_COMMAND);
+      return publicPackageListing(listing);
+    }, { packageListing: true });
+  }
+
   /**
    * Models and commands a new session can use, from a short-lived pi without a session. It never
    * asks a running session: that one's project may add models or commands other folders do not
@@ -525,10 +585,19 @@ export class AgentHost {
   }
 
   /** Runs a query on a pi started without a session for it, then closes that pi. */
-  private async withQueryProcess<T>(query: (rpc: RpcClient) => Promise<T>): Promise<T> {
+  private async withQueryProcess<T>(
+    query: (rpc: RpcClient) => Promise<T>,
+    { packageListing = false }: { packageListing?: boolean } = {},
+  ): Promise<T> {
     const { path, env } = await this.options.loadRuntime();
     this.requireAvailable();
-    const child = this.options.spawn(path, ["--mode", "rpc", "--no-session", "-e", this.options.bridgePath], { cwd: homedir(), env });
+    const args = ["--mode", "rpc", "--no-session"];
+    if (packageListing) args.push("--no-extensions");
+    args.push("-e", this.options.bridgePath);
+    // RPC startup calls resourceLoader.reload(), which can install missing packages before the bridge runs.
+    const child = this.options.spawn(path, args, {
+      cwd: homedir(), env: packageListing ? { ...env, PI_OFFLINE: "1" } : env,
+    });
     const rpc = new RpcClient(child, {
       onEvent: () => {},
       onExtensionUi: (request) => {

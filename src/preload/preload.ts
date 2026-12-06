@@ -9,6 +9,15 @@ const api: RadianApi = {
     autoCompact: () => ipcRenderer.invoke(IPC.settingsAutoCompact),
     setAutoCompact: (input) => ipcRenderer.invoke(IPC.settingsSetAutoCompact, input),
   },
+  packages: {
+    list: () => ipcRenderer.invoke(IPC.packagesList),
+    setEnabled: (input) => ipcRenderer.invoke(IPC.packagesSetEnabled, input),
+    install: (input) => ipcRenderer.invoke(IPC.packagesInstall, input),
+    remove: (input) => ipcRenderer.invoke(IPC.packagesRemove, input),
+  },
+  market: {
+    search: (input) => ipcRenderer.invoke(IPC.marketSearch, input),
+  },
   login: {
     providers: () => ipcRenderer.invoke(IPC.loginProviders),
     start: (input) => ipcRenderer.invoke(IPC.loginStart, input),
