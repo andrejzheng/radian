@@ -39,6 +39,41 @@ export interface SessionSummary {
   updatedAt: number;
   /** False when the header version is newer than MAX_SESSION_VERSION. */
   supported: boolean;
+  /**
+   * Set when `cwd` is a linked git worktree (its `.git` is a file pointing into `<repo>/.git/worktrees/`),
+   * whoever made it: Radian, Claude Code or the user. Read from files only, no git process.
+   */
+  worktree?: WorktreeLink;
+}
+
+export interface WorktreeLink {
+  /** The main checkout the worktree belongs to; sessions group under it. */
+  repoRoot: string;
+  /** Checked-out branch without `refs/heads/`; absent when HEAD is detached. */
+  branch?: string;
+}
+
+/** Folder Radian puts the worktrees it makes in, relative to the main checkout, like Claude Code's `.claude/worktrees`. */
+export const WORKTREE_DIR = ".radian/worktrees";
+/** Prefix of the branches Radian makes for its worktrees. */
+export const WORKTREE_BRANCH_PREFIX = "radian/";
+
+/** A folder inside a git repository, as the New screen needs it to offer a worktree. */
+export interface GitRepoInfo {
+  /** The main checkout, also when the folder is itself a linked worktree. */
+  repoRoot: string;
+  /** `origin`'s default branch (from `refs/remotes/origin/HEAD`), without `origin/`; absent without one. */
+  defaultBranch?: string;
+}
+
+/** The worktree Radian made for a new session. */
+export interface CreatedWorktree {
+  path: string;
+  branch: string;
+  /** What it was branched from: `origin/<default>` after a fetch, else `HEAD` of the main checkout. */
+  base: string;
+  /** Why it fell back to `HEAD` (no origin, fetch failed or timed out); absent when it used origin. */
+  fallbackReason?: string;
 }
 
 export interface SessionList {
@@ -266,10 +301,14 @@ export interface LoginProvider {
 export type LoginMethod = "account" | "noBrowser" | "apiKey";
 
 /** Output of the login terminal, pushed from main. */
-export type LoginTerminalEvent =
+/** Output of a pseudo-terminal (login or shell), batched by main. */
+export type TerminalEvent =
   | { type: "data"; terminalId: string; data: string }
-  /** `exitCode` 0 means pi saved the credentials. */
+  /** For a login, `exitCode` 0 means pi saved the credentials. `null` when ended by a signal. */
   | { type: "exit"; terminalId: string; exitCode: number | null };
+
+/** Most shell terminals open at once. */
+export const MAX_SHELL_TERMINALS = 16;
 
 /** What Stop took back from pi's queue, also when the abort itself then failed. */
 export interface StopResult {
@@ -418,7 +457,7 @@ export const IPC = {
   loginWrite: "login:write",
   loginResize: "login:resize",
   loginStop: "login:stop",
-  /** Main → renderer push carrying a LoginTerminalEvent. */
+  /** Main → renderer push carrying a TerminalEvent. */
   loginTerminal: "login:terminal",
   /** Main → renderer push carrying an AgentEventBatch. */
   agentsEvents: "agents:events",
@@ -429,6 +468,13 @@ export const IPC = {
   packagesInstall: "packages:install",
   packagesRemove: "packages:remove",
   marketSearch: "market:search",
+  terminalsCreate: "terminals:create",
+  terminalsWrite: "terminals:write",
+  terminalsResize: "terminals:resize",
+  terminalsClose: "terminals:close",
+  /** Main → renderer push carrying a TerminalEvent for a shell terminal. */
+  terminalsEvent: "terminals:event",
+  gitInspect: "git:inspect",
 } as const;
 
 export interface RadianApi {
@@ -448,7 +494,25 @@ export interface RadianApi {
     /** Ends the login process if it is still running. */
     stop(input: { terminalId: string }): Promise<Result<null>>;
     /** Returns an unsubscribe function. */
-    onTerminal(callback: (event: LoginTerminalEvent) => void): () => void;
+    onTerminal(callback: (event: TerminalEvent) => void): () => void;
+  };
+  /**
+   * The built-in terminal: the user's login shell (`$SHELL -l`) in a pseudo-terminal. Shells live
+   * until closed, their process exits, the window goes away or Radian quits; pi idling out does not end them.
+   */
+  terminals: {
+    /** `cwd` must be the working directory of a listed session or an open agent. At most MAX_SHELL_TERMINALS at once. */
+    create(input: { cwd: string; cols: number; rows: number }): Promise<Result<{ terminalId: string }>>;
+    write(input: { terminalId: string; data: string }): Promise<Result<null>>;
+    resize(input: { terminalId: string; cols: number; rows: number }): Promise<Result<null>>;
+    /** Ends the shell if it is still running; unknown ids are ignored. */
+    close(input: { terminalId: string }): Promise<Result<null>>;
+    /** Returns an unsubscribe function. */
+    onEvent(callback: (event: TerminalEvent) => void): () => void;
+  };
+  git: {
+    /** The repository `cwd` is in, or `null` when it is not in one (or git is not installed). */
+    inspect(input: { cwd: string }): Promise<Result<GitRepoInfo | null>>;
   };
   files: {
     /** `@` suggestions in a folder; fails when no `fd` is installed (pi installs one on first run). */
@@ -458,16 +522,26 @@ export interface RadianApi {
     list(): Promise<Result<SessionList>>;
     /** Names a saved session, whether or not pi has it open. */
     rename(input: { file: string; name: string }): Promise<Result<null>>;
-    /** Closes the session if pi has it open and moves its file to the system Trash. */
-    delete(input: { file: string }): Promise<Result<null>>;
+    /**
+     * Closes the session if pi has it open and moves its file to the system Trash. With `removeWorktree`,
+     * then runs `git worktree remove` (never forced; the branch stays) on its folder, only when that is a
+     * worktree under WORKTREE_DIR and no other listed session uses it. A failure there does not undo the
+     * delete: it comes back as `worktreeError` with git's message.
+     */
+    delete(input: { file: string; removeWorktree?: boolean }): Promise<Result<{ worktreeError?: string }>>;
     /** Returns an unsubscribe function. */
     onChanged(callback: (list: SessionList) => void): () => void;
   };
   agents: {
     /** Opens a saved session, reusing its process when one is already running. */
     open(input: { file: string }): Promise<Result<AgentSnapshot>>;
-    /** Starts a new session in a working directory, or in a new empty one under `scratchRoot` without `cwd`. */
-    create(input: { cwd?: string }): Promise<Result<AgentSnapshot>>;
+    /**
+     * Starts a new session in a working directory, or in a new empty one under `scratchRoot` without `cwd`.
+     * With `worktree` (needs `cwd` inside a git repository), first makes a worktree of that repository
+     * named after `hint` (the first message) and starts pi there; if pi then fails to start, the
+     * untouched worktree and its branch are removed again.
+     */
+    create(input: { cwd?: string; worktree?: { hint: string } }): Promise<Result<AgentSnapshot & { worktree?: CreatedWorktree }>>;
     /** Native folder picker; undefined when cancelled. */
     pickDirectory(): Promise<Result<string | undefined>>;
     /**

@@ -1,4 +1,4 @@
-import { IconChevronRight, IconDots, IconPencil, IconPlus, IconTrash } from "@tabler/icons-react";
+import { IconChevronRight, IconDots, IconGitBranch, IconPencil, IconPlus, IconTrash } from "@tabler/icons-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { SessionSummary } from "../../../shared/contracts";
 import { Button } from "@/components/ui/button";
@@ -12,7 +12,9 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useLayout } from "@/stores/layout";
 import { useAgents } from "@/stores/agents";
-import { displayPath, isScratch, projectLabel, sessionTitle, useSessions } from "@/stores/sessions";
+import { displayPath, isScratch, projectFolder, projectLabel, sessionTitle, useSessions } from "@/stores/sessions";
+import { useTerminals } from "@/stores/terminals";
+import { isRadianWorktree } from "@/stores/worktrees";
 import { cn } from "@/utils/cn";
 import { relativeTime } from "@/utils/time";
 
@@ -26,13 +28,13 @@ interface Project {
 }
 
 /**
- * Groups by working directory, with every no-folder session in one group; projects are ordered
- * by their most recent session.
+ * Groups by project: the working directory, or the main checkout for sessions in a git worktree, with
+ * every no-folder session in one group. Projects are ordered by their most recent session.
  */
 function groupByProject(sessions: SessionSummary[], home: string | undefined, scratchRoot: string | undefined): Project[] {
   const projects = new Map<string | null, Project>();
   for (const session of sessions) {
-    const cwd = isScratch(session.cwd, scratchRoot) ? null : session.cwd;
+    const cwd = isScratch(session.cwd, scratchRoot) ? null : projectFolder(session);
     let project = projects.get(cwd);
     if (!project) {
       project = { cwd, label: cwd === null ? "No folder" : projectLabel(cwd, home), sessions: [] };
@@ -48,6 +50,9 @@ function SessionRow({ session }: { session: SessionSummary }) {
   const selected =
     useAgents((s) => s.opening === session.file || (!!s.active && s.agents[s.active]?.sessionFile === session.file)) && chat;
   const open = useAgents((s) => s.open);
+  const running = useAgents((s) =>
+    Object.values(s.agents).some((a) => a.sessionFile === session.file && (a.status === "running" || a.status === "starting")),
+  );
   const [menuOpen, setMenuOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -89,20 +94,34 @@ function SessionRow({ session }: { session: SessionSummary }) {
           useLayout.getState().showView("chat");
           void open(session.file);
         }}
-        title={title}
         className={cn(
           "flex h-8 w-full items-center gap-2 rounded-md pr-2 pl-7 text-left text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
           selected || menuOpen ? "bg-secondary text-foreground" : "text-foreground/85 hover:bg-secondary/60",
         )}
       >
-        <span className={cn("min-w-0 flex-1 truncate", !session.supported && "text-muted-foreground")}>{title}</span>
+        {session.worktree && (
+          <IconGitBranch
+            aria-label={session.worktree.branch ? `Worktree on ${session.worktree.branch}` : "Worktree"}
+            className="-ml-5 size-3.5 shrink-0 text-muted-foreground"
+          />
+        )}
+        <span
+          className={cn("min-w-0 flex-1 truncate", !session.supported && "text-muted-foreground", session.worktree && "ml-1.5")}
+          title={session.worktree?.branch ? `${title}\n${session.worktree.branch}` : title}
+        >
+          {title}
+        </span>
         <span
           className={cn(
             "shrink-0 text-[11px] text-muted-foreground tabular-nums group-hover/session:invisible group-has-focus-visible/session:invisible",
             menuOpen && "invisible",
           )}
         >
-          {relativeTime(session.updatedAt)}
+          {running ? (
+            <span role="status" aria-label="Running" className="mr-1 inline-block size-1.5 animate-pulse rounded-full bg-accent align-middle" />
+          ) : (
+            relativeTime(session.updatedAt)
+          )}
         </span>
       </button>
       <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
@@ -210,20 +229,28 @@ function DeleteDialog({
 }) {
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string>();
+  // Only a worktree Radian made, and only when no other session works in it.
+  const removable = useSessions(
+    (s) => isRadianWorktree(session) && !s.sessions.some((other) => other.file !== session.file && (other.cwd === session.cwd || other.cwd.startsWith(`${session.cwd}/`))),
+  );
+  const [removeWorktree, setRemoveWorktree] = useState(true);
   async function remove() {
     setDeleting(true);
     setError(undefined);
     const agents = useAgents.getState();
     const wasSelected =
       agents.opening === session.file || (!!agents.active && agents.agents[agents.active]?.sessionFile === session.file);
-    const failure = await useSessions.getState().remove(session.file);
+    const result = await useSessions.getState().remove(session.file, removable && removeWorktree);
     setDeleting(false);
-    if (failure) {
-      setError(failure);
+    if (result.error !== undefined) {
+      setError(result.error);
       return;
     }
-    onOpenChange(false);
+    useTerminals.getState().drop(session.file);
     if (wasSelected) useAgents.getState().startNew();
+    onOpenChange(false);
+    // The row, and this dialog with it, goes away with the session; the list says why the worktree stayed.
+    if (result.worktreeError) useSessions.setState({ worktreeKept: { path: session.cwd, message: result.worktreeError } });
   }
   return (
     <Dialog
@@ -242,6 +269,23 @@ function DeleteDialog({
             {" "}If Radian is running it, it stops first. Close it in any terminal pi before deleting.
           </DialogDescription>
         </div>
+        {removable && (
+          <label className="flex items-start gap-2 text-[13px]">
+            <input
+              type="checkbox"
+              checked={removeWorktree}
+              disabled={deleting}
+              onChange={(event) => setRemoveWorktree(event.target.checked)}
+              className="mt-0.5 size-3.5 accent-primary"
+            />
+            <span>
+              Also remove its worktree
+              <span className="block text-[12px] text-muted-foreground">
+                Only if it has no uncommitted changes. The branch{session.worktree?.branch ? ` ${session.worktree.branch}` : ""} is kept.
+              </span>
+            </span>
+          </label>
+        )}
         {error && <p className="text-[12.5px] text-destructive">{error}</p>}
         <div className="flex justify-end gap-2">
           <Button variant="outline" size="sm" disabled={deleting} onClick={() => onOpenChange(false)}>
@@ -249,6 +293,34 @@ function DeleteDialog({
           </Button>
           <Button variant="destructive" size="sm" disabled={deleting} onClick={() => void remove()}>
             {deleting ? "Deleting…" : "Delete"}
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** Shown after a delete when git would not remove the session's worktree (it had changes). */
+function WorktreeKeptDialog() {
+  const kept = useSessions((s) => s.worktreeKept);
+  const dismiss = () => useSessions.setState({ worktreeKept: undefined });
+  return (
+    <Dialog open={!!kept} onOpenChange={(next) => !next && dismiss()}>
+      <DialogContent className="max-w-sm">
+        <div className="flex flex-col gap-1.5 pr-6">
+          <DialogTitle>Worktree kept</DialogTitle>
+          <DialogDescription>
+            The session was deleted, but git did not remove its worktree at{" "}
+            <span className="font-mono text-[12px] break-all text-foreground">{kept?.path}</span>:
+          </DialogDescription>
+        </div>
+        <p className="rounded-md bg-muted px-2.5 py-2 font-mono text-[11.5px] leading-relaxed break-words whitespace-pre-wrap">
+          {kept?.message}
+        </p>
+        <p className="text-[12.5px] text-muted-foreground">Commit or discard its changes, then run git worktree remove yourself.</p>
+        <div className="flex justify-end">
+          <Button size="sm" onClick={dismiss}>
+            OK
           </Button>
         </div>
       </DialogContent>
@@ -332,6 +404,7 @@ export function SessionList() {
       {projects.map((project) => (
         <ProjectGroup key={project.cwd ?? ""} project={project} home={home} />
       ))}
+      <WorktreeKeptDialog />
     </>
   );
 }

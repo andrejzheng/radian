@@ -7,6 +7,7 @@ import semver from "semver";
 import { makeUserNotifier, updateElectronApp } from "update-electron-app";
 import { IPC, MIN_LOGIN_PI_VERSION, type SessionList } from "../shared/contracts";
 import { AgentHost } from "./agents/host";
+import { Worktrees } from "./git/worktrees";
 import { registerIpcHandlers } from "./ipc";
 import { LoginTerminals } from "./login/login-terminals";
 import { readPiSettings } from "./pi/compaction";
@@ -17,6 +18,7 @@ import { SessionIndex, type IndexedSessions } from "./sessions";
 import { readSessionRoot } from "./sessions/root";
 import { readStartupDefaults } from "./pi/settings";
 import { AutoCompactSettings } from "./settings";
+import { ShellTerminals } from "./terminals/shell-terminals";
 
 let mainWindow: BrowserWindow | undefined;
 
@@ -157,6 +159,13 @@ else {
         applySavedAutoCompact();
       },
     });
+    const terminals = new ShellTerminals({
+      loadEnv: userEnvironment,
+      spawn: spawnPty,
+      isKnownDirectory: async (cwd) =>
+        agents.hasOpenDirectory(cwd) || (await sessions.list()).sessions.some((session) => session.cwd === cwd),
+    });
+    const worktrees = new Worktrees(userEnvironment);
     let quitting = false;
     let readyToQuit = false;
     app.on("before-quit", (event) => {
@@ -172,16 +181,16 @@ else {
         app.quit();
       };
       const deadline = setTimeout(finishQuit, 10_000);
-      void Promise.allSettled([login.closeAll(), agents.closeAll()]).then((results) => {
+      void Promise.allSettled([login.closeAll(), terminals.closeAll(), agents.closeAll()]).then((results) => {
         for (const result of results) {
-          if (result.status === "rejected") console.error("[pi] could not close process:", result.reason);
+          if (result.status === "rejected") console.error("[main] could not close process:", result.reason);
         }
       }).finally(finishQuit);
     });
     registerIpcHandlers(() => mainWindow, async () => withHome(await sessions.list()), agents, login, settings, scratchRoot, async () => {
       const env = await userEnvironment();
       return readStartupDefaults(env, env.HOME || homedir());
-    }, { piSettingsFile, loadPiRuntime });
+    }, { piSettingsFile, loadPiRuntime, terminals, worktrees });
     applySavedAutoCompact();
     await createWindow();
     app.on("activate", () => {

@@ -286,6 +286,13 @@ export class AgentHost {
     return this.start(cwd);
   }
 
+  hasOpenDirectory(cwd: string): boolean {
+    for (const agent of this.agents.values()) {
+      if (agent.cwd === cwd && agent.status !== "exited" && !agent.closing) return true;
+    }
+    return false;
+  }
+
   /**
    * Names a saved session: through its pi when one has it open, so pi's own state stays current;
    * otherwise in the file, as pi's `/resume` rename does.

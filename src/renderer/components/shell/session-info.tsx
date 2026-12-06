@@ -1,6 +1,6 @@
-import { IconChevronDown, IconClock, IconLoader2, IconTerminal2 } from "@tabler/icons-react";
+import { IconChevronDown, IconClock, IconFolder, IconGitBranch, IconListDetails, IconLoader2, IconTerminal2 } from "@tabler/icons-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { AutoCompactSetting, SessionStats } from "../../../shared/contracts";
+import { WORKTREE_DIR, type AutoCompactSetting, type SessionStats } from "../../../shared/contracts";
 import { autoCompactLabel, contextLevel, parseAutoCompactInput, sameAutoCompact } from "@/agents/context-level";
 import { tokens, type AgentView } from "@/agents/reduce";
 import { Button } from "@/components/ui/button";
@@ -13,7 +13,9 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/utils/cn";
+import { displayPath, isScratch, projectLabel, useSessions } from "@/stores/sessions";
 import { useSettings } from "@/stores/settings";
 import { useActiveAgent, useAgents } from "@/stores/agents";
 import { usePi } from "@/stores/pi";
@@ -88,7 +90,7 @@ function ContextMeter({ view, stats }: { view: AgentView; stats?: SessionStats }
   const near = level.level !== "ok";
   return (
     <div className="flex flex-col gap-2.5">
-      <div className="relative h-1.5 rounded-full bg-muted">
+      <div className="relative h-1.5 rounded-full bg-foreground/10">
         <div
           className={cn("h-full rounded-full", level.level === "low" ? "bg-destructive" : near ? "bg-warning" : "bg-primary")}
           style={{ width: `${Math.min(100, percent ?? 0)}%` }}
@@ -298,24 +300,91 @@ function SessionPanels({ view }: { view: AgentView }) {
   );
 }
 
-export function Inspector() {
+/** Where the shown session works: its folder, and the repository and branch when it is a worktree. */
+export function useSessionPlace() {
+  const view = useActiveAgent();
+  const opening = useAgents((s) => s.opening);
+  const { home, scratchRoot } = useSessions();
+  const file = view?.sessionFile ?? opening;
+  const summary = useSessions((s) => s.sessions.find((x) => x.file === file));
+  const cwd = view?.cwd ?? summary?.cwd;
+  const created = useAgents((s) => (view ? s.worktrees[view.agentId] : undefined));
+  // A new session has no summary until pi writes its file; the worktree Radian just made stands in.
+  const worktree =
+    summary?.worktree ??
+    (created && cwd ? { repoRoot: cwd.slice(0, cwd.indexOf(`/${WORKTREE_DIR}/`)), branch: created.branch } : undefined);
+  return {
+    view,
+    summary,
+    cwd,
+    worktree,
+    created,
+    home,
+    scratch: !!cwd && isScratch(cwd, scratchRoot),
+    folder: cwd ? (isScratch(cwd, scratchRoot) ? "No folder" : displayPath(cwd, home)) : undefined,
+  };
+}
+
+function Row({ icon, children, aside, title }: { icon: ReactNode; children: ReactNode; aside?: ReactNode; title?: string }) {
+  return (
+    <div className="flex items-center gap-2.5 py-1" title={title}>
+      <span className="text-muted-foreground [&_svg]:size-4">{icon}</span>
+      <div className="min-w-0 flex-1">{children}</div>
+      {aside}
+    </div>
+  );
+}
+
+function Environment() {
+  const { cwd, worktree, created, home, scratch } = useSessionPlace();
+  return (
+    <Section title="Environment">
+      <Row icon={<IconTerminal2 />}>
+        <PiRow />
+      </Row>
+      {cwd && (
+        <Row icon={<IconFolder />} title={cwd}>
+          {scratch ? (
+            <div className="text-muted-foreground">No folder</div>
+          ) : (
+            <div className="truncate">
+              {projectLabel(worktree?.repoRoot ?? cwd, home)}
+              <span className="text-muted-foreground"> · {displayPath(worktree?.repoRoot ?? cwd, home)}</span>
+            </div>
+          )}
+        </Row>
+      )}
+      {worktree && (
+        <Row
+          icon={<IconGitBranch className={created?.fallbackReason ? "text-warning" : undefined} />}
+          title={[cwd, created && `Branched from ${created.base}`, created?.fallbackReason].filter(Boolean).join("\n")}
+          aside={<span className="text-[12px] text-muted-foreground">Worktree</span>}
+        >
+          <div className="truncate">{worktree.branch ?? "detached"}</div>
+        </Row>
+      )}
+    </Section>
+  );
+}
+
+/** Session details in a popover from the header, as in Claude Code: environment, context and usage. */
+export function SessionInfoButton() {
   const view = useActiveAgent();
   return (
-    <aside className="flex w-72 shrink-0 flex-col border-l border-border bg-panel text-[13px]">
-      <div className="app-drag h-12 shrink-0 border-b border-border" />
-      <Section title="Environment">
-        <div className="flex items-start gap-2.5">
-          <IconTerminal2 className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-          <PiRow />
-        </div>
-      </Section>
-      {view && view.status !== "exited" ? (
-        <SessionPanels key={view.agentId} view={view} />
-      ) : (
-        <Section title="Context">
-          <p className="text-muted-foreground">Token usage and cost appear when a session is open.</p>
-        </Section>
-      )}
-    </aside>
+    <Popover>
+      <PopoverTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Session info" title="Session info" />}>
+        <IconListDetails />
+      </PopoverTrigger>
+      <PopoverContent align="end" className="flex max-h-[min(640px,calc(100vh-72px))] w-[380px] flex-col overflow-y-auto text-[13px]">
+        <Environment />
+        {view && view.status !== "exited" ? (
+          <SessionPanels key={view.agentId} view={view} />
+        ) : (
+          <Section title="Context">
+            <p className="text-muted-foreground">Token usage and cost appear when a session is open.</p>
+          </Section>
+        )}
+      </PopoverContent>
+    </Popover>
   );
 }

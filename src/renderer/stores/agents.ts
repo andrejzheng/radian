@@ -5,6 +5,7 @@ import {
   PROMPT_IMAGE_TYPES,
   type AgentEventBatch,
   type AgentSnapshot,
+  type CreatedWorktree,
   type ModelChoices,
   type PiCommand,
   type PromptImage,
@@ -18,6 +19,7 @@ import {
 } from "../../shared/contracts";
 import { fromSnapshot, reduce, type AgentView } from "../agents/reduce";
 import { isScratch, recentFolders, useSessions } from "./sessions";
+import { worktreeWanted } from "./worktrees";
 
 /** Key of the New screen's draft and attachments in `drafts` and `attachments`; agent ids are UUIDs. */
 export const NEW_DRAFT = "new";
@@ -100,6 +102,8 @@ interface AgentsState {
   newThinking?: string;
   /** Last failure to open, create or command an agent. */
   error?: string;
+  /** Worktrees made for sessions started here, per agent: what they branched from, for the header. */
+  worktrees: Record<string, CreatedWorktree | undefined>;
   choices: Record<string, ModelChoices | undefined>;
   /** Unsent composer text per agent, so a draft never follows the user into another session. */
   drafts: Record<string, string>;
@@ -309,6 +313,7 @@ export const useAgents = create<AgentsState>((set, get) => {
 
   return {
     agents: {},
+    worktrees: {},
     choices: {},
     commands: {},
     firstMessage: {},
@@ -392,6 +397,7 @@ export const useAgents = create<AgentsState>((set, get) => {
       const text = drafts[NEW_DRAFT] ?? "";
       const images = attachments[NEW_DRAFT] ?? [];
       const cwd = newSessionFolder(newFolder);
+      const worktree = worktreeWanted(cwd);
       // Taken off the New screen now, so a New screen opened while pi starts begins empty.
       set((s) => ({
         opening: cwd ?? NEW_DRAFT,
@@ -400,15 +406,18 @@ export const useAgents = create<AgentsState>((set, get) => {
         drafts: { ...s.drafts, [NEW_DRAFT]: "" },
         attachments: { ...s.attachments, [NEW_DRAFT]: [] },
       }));
-      let snapshot: AgentSnapshot;
+      let snapshot: AgentSnapshot & { worktree?: CreatedWorktree };
       try {
-        snapshot = unwrap(await window.radian.agents.create(cwd ? { cwd } : {}));
+        // Only the start of the message names the branch; the whole of it goes to pi.
+        const hint = (await worktree) ? { worktree: { hint: text.slice(0, 200) } } : {};
+        snapshot = unwrap(await window.radian.agents.create(cwd ? { cwd, ...hint } : {}));
       } catch (error) {
         returnToNew(text, images, cwd);
         if (ticket === selection) set({ opening: undefined, error: message(error) });
         return;
       }
       const { agentId } = snapshot;
+      if (snapshot.worktree) set((s) => ({ worktrees: { ...s.worktrees, [agentId]: snapshot.worktree } }));
       // The draft becomes the new session's, so it is sent and cleared like any other.
       set((s) => ({ drafts: { ...s.drafts, [agentId]: text }, attachments: { ...s.attachments, [agentId]: images } }));
       // Shown before the chosen model is applied: an extension may ask the user something while

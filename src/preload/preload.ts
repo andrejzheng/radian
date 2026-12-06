@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
-import { IPC, type AgentEventBatch, type LoginTerminalEvent, type RadianApi, type SessionList } from "../shared/contracts";
+import { IPC, type AgentEventBatch, type RadianApi, type SessionList, type TerminalEvent } from "../shared/contracts";
 
 const api: RadianApi = {
   pi: {
@@ -25,10 +25,24 @@ const api: RadianApi = {
     resize: (input) => ipcRenderer.invoke(IPC.loginResize, input),
     stop: (input) => ipcRenderer.invoke(IPC.loginStop, input),
     onTerminal(callback) {
-      const listener = (_event: IpcRendererEvent, value: LoginTerminalEvent) => callback(value);
+      const listener = (_event: IpcRendererEvent, value: TerminalEvent) => callback(value);
       ipcRenderer.on(IPC.loginTerminal, listener);
       return () => { ipcRenderer.removeListener(IPC.loginTerminal, listener); };
     },
+  },
+  terminals: {
+    create: (input) => ipcRenderer.invoke(IPC.terminalsCreate, input),
+    write: (input) => ipcRenderer.invoke(IPC.terminalsWrite, input),
+    resize: (input) => ipcRenderer.invoke(IPC.terminalsResize, input),
+    close: (input) => ipcRenderer.invoke(IPC.terminalsClose, input),
+    onEvent(callback) {
+      const listener = (_event: IpcRendererEvent, value: TerminalEvent) => callback(value);
+      ipcRenderer.on(IPC.terminalsEvent, listener);
+      return () => { ipcRenderer.removeListener(IPC.terminalsEvent, listener); };
+    },
+  },
+  git: {
+    inspect: (input) => ipcRenderer.invoke(IPC.gitInspect, input),
   },
   files: {
     search: (input) => ipcRenderer.invoke(IPC.filesSearch, input),

@@ -1,20 +1,6 @@
-import { FitAddon } from "@xterm/addon-fit";
-import { Terminal } from "@xterm/xterm";
-import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef } from "react";
 import type { LoginMethod } from "../../../shared/contracts";
-
-/** Reads the app's colors so the terminal matches light and dark mode. */
-function theme() {
-  const css = getComputedStyle(document.documentElement);
-  const color = (name: string) => css.getPropertyValue(name).trim();
-  return {
-    background: color("--panel") || color("--background"),
-    foreground: color("--foreground"),
-    cursor: color("--foreground"),
-    selectionBackground: color("--muted"),
-  };
-}
+import { mountXterm } from "../terminal/xterm";
 
 /**
  * The terminal `pi auth login` runs in. It starts the login once it knows its size, so pi's prompts
@@ -39,19 +25,10 @@ export function LoginTerminal({
   useEffect(() => {
     const element = host.current;
     if (!element) return;
-    const terminal = new Terminal({
-      fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--font-mono").trim() || "monospace",
-      fontSize: 12.5,
-      cursorBlink: true,
-      convertEol: false,
-      theme: theme(),
-    });
-    const fit = new FitAddon();
-    terminal.loadAddon(fit);
-    terminal.open(element);
-    fit.fit();
-
     let terminalId: string | undefined;
+    const { terminal, dispose } = mountXterm(element, (cols, rows) => {
+      if (terminalId) void window.radian.login.resize({ terminalId, cols, rows });
+    });
     let disposed = false;
     const unsubscribe = window.radian.login.onTerminal((event) => {
       if (event.terminalId !== terminalId) return;
@@ -66,14 +43,6 @@ export function LoginTerminal({
     const input = terminal.onData((data) => {
       if (terminalId) void window.radian.login.write({ terminalId, data });
     });
-    const resize = new ResizeObserver(() => {
-      fit.fit();
-      if (terminalId) void window.radian.login.resize({ terminalId, cols: terminal.cols, rows: terminal.rows });
-    });
-    resize.observe(element);
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
-    const retheme = () => (terminal.options.theme = theme());
-    media.addEventListener("change", retheme);
 
     void window.radian.login
       .start({ provider, method, cols: terminal.cols, rows: terminal.rows })
@@ -91,12 +60,10 @@ export function LoginTerminal({
 
     return () => {
       disposed = true;
-      media.removeEventListener("change", retheme);
-      resize.disconnect();
       input.dispose();
       unsubscribe();
       if (terminalId) void window.radian.login.stop({ terminalId });
-      terminal.dispose();
+      dispose();
     };
   }, [provider, method]);
 

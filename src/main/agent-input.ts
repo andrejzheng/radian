@@ -47,6 +47,14 @@ function readStrings<Key extends string>(input: unknown, ...keys: Key[]): Record
   return Object.fromEntries(keys.map((key) => [key, readString(record, key)])) as Record<Key, string>;
 }
 
+function readAbsoluteCwd(record: Record<string, unknown>): string {
+  const cwd = readString(record, "cwd");
+  if (!isAbsolute(cwd)) throw new Error('"cwd" must be an absolute path');
+  return cwd;
+}
+
+type CreateAgentInput = { cwd?: string; worktree?: undefined } | { cwd: string; worktree: { hint: string } };
+
 function readUiAnswer(input: unknown): UiAnswer {
   const record = readObject(input, ["value", "confirmed", "cancelled"]);
   const keys = Reflect.ownKeys(record);
@@ -61,9 +69,21 @@ function readUiAnswer(input: unknown): UiAnswer {
 export const agentInput = {
   open: (input: unknown) => readStrings(input, "file"),
   renameSession: (input: unknown) => readStrings(input, "file", "name"),
-  create(input: unknown): { cwd?: string } {
-    const record = readObject(input, ["cwd"]);
-    return record.cwd === undefined ? {} : { cwd: readString(record, "cwd") };
+  deleteSession(input: unknown): Parameters<RadianApi["sessions"]["delete"]>[0] {
+    const record = readObject(input, ["file", "removeWorktree"]);
+    const { removeWorktree } = record;
+    if (removeWorktree !== undefined && typeof removeWorktree !== "boolean")
+      throw new Error('"removeWorktree" must be a boolean');
+    return { file: readString(record, "file"), ...(removeWorktree !== undefined ? { removeWorktree } : {}) };
+  },
+  create(input: unknown): CreateAgentInput {
+    const record = readObject(input, ["cwd", "worktree"]);
+    if (record.worktree === undefined)
+      return record.cwd === undefined ? {} : { cwd: readString(record, "cwd") };
+    const { hint } = readObject(record.worktree, ["hint"]);
+    if (typeof hint !== "string" || hint.length > 2000)
+      throw new Error('"hint" must be a string of at most 2000 characters');
+    return { cwd: readAbsoluteCwd(record), worktree: { hint } };
   },
   agent: (input: unknown) => readStrings(input, "agentId"),
   setModel: (input: unknown) => readStrings(input, "agentId", "provider", "modelId"),
@@ -71,8 +91,7 @@ export const agentInput = {
   setSessionName: (input: unknown) => readStrings(input, "agentId", "name"),
   searchFiles(input: unknown): { cwd: string; query: string } {
     const record = readObject(input, ["cwd", "query"]);
-    const cwd = readString(record, "cwd");
-    if (!isAbsolute(cwd)) throw new Error('"cwd" must be an absolute path');
+    const cwd = readAbsoluteCwd(record);
     if (typeof record.query !== "string" || record.query.length > 1000) throw new Error('"query" must be a string');
     return { cwd, query: record.query };
   },
@@ -118,6 +137,12 @@ export const agentInput = {
   /** For commands that take no input. */
   none(input: unknown): void {
     if (input !== undefined) throw new Error("This command does not take any input");
+  },
+};
+
+export const gitInput = {
+  inspect(input: unknown): Parameters<RadianApi["git"]["inspect"]>[0] {
+    return { cwd: readAbsoluteCwd(readObject(input, ["cwd"])) };
   },
 };
 

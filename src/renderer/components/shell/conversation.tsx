@@ -1,46 +1,57 @@
-import { IconAlertTriangle, IconLayoutSidebar, IconLayoutSidebarRight, IconLoader2 } from "@tabler/icons-react";
+import { IconAlertTriangle, IconLayoutSidebarRight, IconGitBranch, IconLoader2 } from "@tabler/icons-react";
 import { Composer } from "@/components/conversation/composer";
 import { FolderShortcuts } from "@/components/conversation/folder-picker";
 import { SessionTree } from "@/components/conversation/session-tree";
 import { NoticeLine, Transcript } from "@/components/conversation/transcript";
+import { toggleTerminal, useTerminalShortcut } from "@/components/terminal/terminal-panel";
 import { useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { NEW_DRAFT, newSessionFolder, useActiveAgent, useAgents } from "@/stores/agents";
-
-type AgentsStateUnsent = ReturnType<typeof useAgents.getState>["unsent"][number];
 import { useLayout } from "@/stores/layout";
 import { usePi } from "@/stores/pi";
-import { displayPath, isScratch, projectLabel, sessionTitle, useSessions } from "@/stores/sessions";
+import { projectLabel, sessionTitle, useSessions } from "@/stores/sessions";
+import { terminalScope, useTerminals } from "@/stores/terminals";
 import { PiGate } from "./pi-status";
+import { SessionInfoButton, useSessionPlace } from "./session-info";
+
+type AgentsStateUnsent = ReturnType<typeof useAgents.getState>["unsent"][number];
 
 function Header() {
-  const { sidebar, toggleSidebar, toggleInspector } = useLayout();
-  const view = useActiveAgent();
-  const opening = useAgents((s) => s.opening);
-  const { home, scratchRoot } = useSessions();
-  const file = view?.sessionFile ?? opening;
-  const summary = useSessions((s) => s.sessions.find((x) => x.file === file));
+  const { sidebar, side } = useLayout();
+  const { view, summary, cwd, worktree, created, home, folder } = useSessionPlace();
   const title = view?.sessionName ?? (summary ? sessionTitle(summary) : "New session");
-  const cwd = view?.cwd ?? summary?.cwd;
   return (
-    <header
-      className={`app-drag flex h-12 shrink-0 items-center gap-2 border-b border-border pr-3 ${sidebar ? "pl-3" : "pl-20"}`}
-    >
-      <Button variant="ghost" size="icon-sm" aria-label="Toggle sidebar" onClick={toggleSidebar}>
-        <IconLayoutSidebar />
-      </Button>
+    // With the sidebar closed, the title clears the traffic lights and the sidebar toggle beside them.
+    <header className={`app-drag flex h-12 shrink-0 items-center gap-2 border-b border-border pr-3 ${sidebar ? "pl-4" : "pl-[116px]"}`}>
       <div className="flex min-w-0 flex-1 items-baseline gap-2">
         <h1 className="truncate text-[13.5px] font-medium">{title}</h1>
-        {cwd && (
-          <span className="truncate text-[12px] text-muted-foreground" title={cwd}>
-            {isScratch(cwd, scratchRoot) ? "No folder" : displayPath(cwd, home)}
+        {cwd && worktree ? (
+          <span
+            className="flex min-w-0 items-center gap-1 truncate text-[12px] text-muted-foreground"
+            title={[cwd, created && `Branched from ${created.base}`, created?.fallbackReason].filter(Boolean).join("\n")}
+          >
+            {projectLabel(worktree.repoRoot, home)}
+            <IconGitBranch className={`size-3.5 shrink-0 ${created?.fallbackReason ? "text-warning" : ""}`} />
+            <span className="truncate">{worktree.branch ?? "detached"}</span>
           </span>
+        ) : (
+          cwd && (
+            <span className="truncate text-[12px] text-muted-foreground" title={cwd}>
+              {folder}
+            </span>
+          )
         )}
       </div>
       {view && view.status !== "exited" && <SessionTree view={view} />}
-      <Button variant="ghost" size="icon-sm" aria-label="Toggle inspector" onClick={toggleInspector}>
-        <IconLayoutSidebarRight />
-      </Button>
+      <SessionInfoButton />
+      {/* As in Claude Code, the toggle moves into the pane's own header while the pane is open. */}
+      {!side && (
+        <Button variant="ghost" size="icon-sm" aria-label="Open side pane" title="Terminal (⌘J)"
+          onClick={() => toggleTerminal(view && { scope: terminalScope(view), cwd: view.cwd })}
+        >
+          <IconLayoutSidebarRight />
+        </Button>
+      )}
     </header>
   );
 }
@@ -152,6 +163,9 @@ function ErrorLine({ text }: { text: string }) {
 
 export function Conversation() {
   const view = useActiveAgent();
+  const scope = view && terminalScope(view);
+  const current = view && scope ? { scope, cwd: view.cwd } : undefined;
+  useTerminalShortcut(current);
   return (
     <main className="flex min-w-0 flex-1 flex-col bg-background">
       <Header />

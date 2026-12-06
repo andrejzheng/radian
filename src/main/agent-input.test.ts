@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agentInput, packageInput } from "./agent-input";
+import { agentInput, gitInput, packageInput } from "./agent-input";
 
 describe("agent IPC input", () => {
   it("accepts the contract shapes and preserves string values", () => {
@@ -15,6 +15,35 @@ describe("agent IPC input", () => {
       agentId: "a", message: "  keep spaces\n", streamingBehavior: undefined,
     });
     expect(agentInput.none(undefined)).toBeUndefined();
+  });
+
+  it("accepts worktree requests with a folder and an unmodified hint of at most 2000 characters", () => {
+    for (const hint of ["", "  Keep spaces\n", "a".repeat(2000)]) {
+      const input = { cwd: "/project", worktree: { hint } };
+      expect(agentInput.create(input)).toStrictEqual(input);
+    }
+  });
+
+  it.each([
+    [{ worktree: { hint: "" } }, '"cwd"'],
+    [{ cwd: "relative", worktree: { hint: "" } }, "absolute path"],
+    [{ cwd: "/project", worktree: null }, "an object"],
+    [{ cwd: "/project", worktree: {} }, '"hint"'],
+    [{ cwd: "/project", worktree: { hint: 42 } }, '"hint"'],
+    [{ cwd: "/project", worktree: { hint: "a".repeat(2001) } }, '"hint"'],
+    [{ cwd: "/project", worktree: { hint: "", extra: true } }, "unexpected field"],
+  ])("rejects malformed worktree requests", (input, error) => {
+    expect(() => agentInput.create(input)).toThrow(error);
+  });
+
+  it("validates the optional flag on session deletion and the absolute path on Git inspection", () => {
+    expect(agentInput.deleteSession({ file: "/a.jsonl" })).toStrictEqual({ file: "/a.jsonl" });
+    expect(agentInput.deleteSession({ file: "/a.jsonl", removeWorktree: true }))
+      .toStrictEqual({ file: "/a.jsonl", removeWorktree: true });
+    expect(() => agentInput.deleteSession({ file: "/a.jsonl", removeWorktree: "yes" })).toThrow('"removeWorktree"');
+    expect(gitInput.inspect({ cwd: "/project" })).toStrictEqual({ cwd: "/project" });
+    expect(() => gitInput.inspect({ cwd: "relative" })).toThrow("absolute path");
+    expect(() => gitInput.inspect({ cwd: "/project", hint: "extra" })).toThrow("unexpected field");
   });
 
   it.each(["steer", "followUp"])("accepts streaming behavior %s", (streamingBehavior) => {
