@@ -95,7 +95,6 @@ async function createWindow(): Promise<void> {
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on("second-instance", () => mainWindow?.focus());
   app.on("window-all-closed", () => {
     if (process.platform !== "darwin") app.quit();
   });
@@ -178,7 +177,9 @@ else {
         if (readyToQuit) return;
         readyToQuit = true;
         clearTimeout(deadline);
-        app.quit();
+        // Not from inside the cancelled quit: when closing finishes in the same tick, Electron would
+        // mark the app as not quitting after this quit starts, leaving it running with no window.
+        setImmediate(() => app.quit());
       };
       const deadline = setTimeout(finishQuit, 10_000);
       void Promise.allSettled([login.closeAll(), terminals.closeAll(), agents.closeAll()]).then((results) => {
@@ -195,6 +196,13 @@ else {
     await createWindow();
     app.on("activate", () => {
       if (!quitting && !mainWindow) void createWindow();
+    });
+    // A second launch brings this instance forward; on macOS it may have no window left to focus.
+    app.on("second-instance", () => {
+      if (quitting) return;
+      if (!mainWindow) return void createWindow();
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
     });
   });
 }
