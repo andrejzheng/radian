@@ -13,6 +13,7 @@ import { useActiveAgent } from "@/stores/agents";
 import { MIN_SIDE_WIDTH, useLayout } from "@/stores/layout";
 import { terminalScope, useTerminals } from "@/stores/terminals";
 import { cn } from "@/utils/cn";
+import { useLeadOwner, WindowLead } from "./window-lead";
 
 /** The sidebar's width, and the room the conversation always keeps beside the pane. */
 const SIDEBAR_WIDTH = 256;
@@ -115,6 +116,7 @@ export function SidePane({ visible }: { visible: boolean }) {
   const current = agent ? { scope: terminalScope(agent), cwd: agent.cwd } : undefined;
   const shown = visible && side;
   const expanded = shown && sideExpanded;
+  const lead = useLeadOwner() === "side" && shown;
   return (
     <aside
       className={cn(
@@ -136,9 +138,10 @@ export function SidePane({ visible }: { visible: boolean }) {
       <div
         className={cn(
           "app-drag flex h-12 shrink-0 items-center gap-2 border-b border-border pr-3",
-          expanded && !sidebar ? "pl-[116px]" : "pl-2",
+          "pl-2",
         )}
       >
+        {lead && <WindowLead />}
         <div className="min-w-0 flex-1">{current && <TerminalTabs scope={current.scope} cwd={current.cwd} />}</div>
         <Button
           variant="ghost"

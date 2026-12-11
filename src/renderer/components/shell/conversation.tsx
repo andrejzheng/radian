@@ -12,17 +12,19 @@ import { usePi } from "@/stores/pi";
 import { projectLabel, sessionTitle, useSessions } from "@/stores/sessions";
 import { terminalScope, useTerminals } from "@/stores/terminals";
 import { PiGate } from "./pi-status";
-import { SessionInfoButton, useSessionPlace } from "./session-info";
+import { SessionInfoButton, SessionInfoDock, useSessionPlace } from "./session-info";
+import { useLeadOwner, WindowLead } from "./window-lead";
 
 type AgentsStateUnsent = ReturnType<typeof useAgents.getState>["unsent"][number];
 
 function Header() {
-  const { sidebar, side } = useLayout();
+  const side = useLayout((s) => s.side);
+  const lead = useLeadOwner() === "conversation";
   const { view, summary, cwd, worktree, created, home, folder } = useSessionPlace();
   const title = view?.sessionName ?? (summary ? sessionTitle(summary) : "New session");
   return (
-    // With the sidebar closed, the title clears the traffic lights and the sidebar toggle beside them.
-    <header className={`app-drag flex h-12 shrink-0 items-center gap-2 border-b border-border pr-3 ${sidebar ? "pl-4" : "pl-[116px]"}`}>
+    <header className={`app-drag flex h-12 shrink-0 items-center gap-2 border-b border-border pr-3 ${lead ? "pl-2" : "pl-4"}`}>
+      {lead && <WindowLead />}
       <div className="flex min-w-0 flex-1 items-baseline gap-2">
         <h1 className="truncate text-[13.5px] font-medium">{title}</h1>
         {cwd && worktree ? (
@@ -166,11 +168,18 @@ export function Conversation() {
   const scope = view && terminalScope(view);
   const current = view && scope ? { scope, cwd: view.cwd } : undefined;
   useTerminalShortcut(current);
+  // Docked while the side pane is closed; with the pane open, the header button shows a card instead.
+  const dock = useLayout((s) => s.info && !s.side);
   return (
     <main className="flex min-w-0 flex-1 flex-col bg-background">
       <Header />
-      <Body />
-      <Composer view={view} />
+      <div className="flex min-h-0 flex-1">
+        <div className="flex min-w-0 flex-1 flex-col">
+          <Body />
+          <Composer view={view} />
+        </div>
+        {dock && <SessionInfoDock />}
+      </div>
     </main>
   );
 }

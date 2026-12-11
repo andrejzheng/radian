@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
 import { IPC, type AgentEventBatch, type RadianApi, type SessionList, type TerminalEvent } from "../shared/contracts";
 
 const api: RadianApi = {
+  platform: process.platform,
   pi: {
     status: () => ipcRenderer.invoke(IPC.piStatus),
   },

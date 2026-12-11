@@ -478,6 +478,8 @@ export const IPC = {
 } as const;
 
 export interface RadianApi {
+  /** `process.platform`: lays out the title bar around the OS window controls. */
+  platform: string;
   pi: {
     status(): Promise<Result<PiStatus>>;
   };
