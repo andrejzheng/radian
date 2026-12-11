@@ -123,6 +123,17 @@ pi --mode rpc（用户安装的 pi）
    - 市场数据：pi.dev/packages 还没有公开 API（`/api/*` 保留），它列的是 npm 上带 `pi-package` 关键词的包。Radian 在主进程查 npm 官方搜索接口（`keywords:pi-package`），排序和数量与 pi.dev 不完全一致，页面上给出 pi.dev 链接。安装前的确认框提醒包会以用户的权限运行代码。
    - 每次改动后调 `reloadForSettings()`：空闲会话原地重启加载新的包，运行中的等这一轮结束；New 界面的命令列表重新读取。
 
+13. **worktree 并行会话照搬 Claude Code 的做法**。每个会话本来就有自己的 pi 进程，worktree 解决的是同一个仓库里的并行会话会改到对方文件的问题。
+   - New 界面选中的文件夹在 git 仓库里时，显示 Worktree 开关，按文件夹分别记住开关状态。打开后，发出第一条消息时由主进程（`src/main/git/worktrees.ts`）建 worktree，再在里面启动 pi：路径 `<主仓库>/.radian/worktrees/<slug>-<6hex>`，分支 `radian/<同名>`，slug 取首条消息的前几个词。`.radian/worktrees/` 会写进主仓库的 `.git/info/exclude`，所以主工作区的 `git status` 看不到它。
+   - 基点：先 `git fetch origin <默认分支>`（限时 15 秒），用 `origin/<默认分支>`；没有 origin、离线或超时就退回主工作区的 `HEAD`，标题栏的分支图标变成警告色，悬停显示原因。主工作区里没提交的改动不会带过去。
+   - 仓库根目录有 `.worktreeinclude` 时，把其中列出、并且确实被 gitignore 的文件（如 `.env`）复制进新 worktree，和 Claude Code 一致。新 worktree 的基点也必须忽略这个文件才复制（比如忽略规则还没提交时就不复制），免得 `git add .` 把它提交进去。
+   - pi 启动失败时，强制删掉刚建好、还没用过的 worktree 和分支。这是唯一用 `--force` 的地方。
+   - 会话索引读每个 cwd 的 `.git` 文件（不启动 git 进程），识别出 linked worktree 后，把会话归到主仓库下，会话行显示分支图标。Claude Code 或用户自己建的 worktree 也会这样归组。
+   - 删除会话时，如果它在 Radian 建的 worktree 里，并且没有别的会话用这个目录或其中的子目录，对话框默认勾选"同时删除 worktree"。删除时执行不带 `--force` 的 `git worktree remove`，有改动就失败，并显示 git 的原话。git 会直接删掉被忽略的文件，所以先检查 `.worktreeinclude` 带进来的文件（如 `.env`）：改过或新增的就不删 worktree。分支始终保留。
+   - 限制：pi 按路径记录项目信任，新 worktree 没有信任记录，所以项目级 `.pi/extensions` 不会加载（RPC 模式的既有行为，需要时在 TUI 里信任）。
+14. **内置终端**：右侧边栏参照 Claude Code 的 side pane，只放工具标签：顶部一行是当前会话的终端标签和 +，右边是展开（盖住对话区）和关闭按钮。边栏关着时，开关在标题栏最右边；开着时，开关移到边栏自己的标题行。⌘J 打开（没有终端就先开一个）或关闭。宽度可以拖动左边缘调整，窗口变小时对话区至少留 420px。会话信息（环境、上下文、费用）由标题栏的列表图标开关，和 Claude Code 一样：右侧边栏关着时，停靠在对话区右侧（标题栏下面）；开着时，改成浮在对话区上的卡片。上下文和费用各折叠成一行摘要，点开看明细。窗口标题栏的开头（macOS 红绿灯的留白 + 侧边栏开关，`window-lead.tsx`）是普通内容，不是浮层：侧边栏开着时，开关在侧边栏顶行的最右端（离开红绿灯）；关着时，紧跟红绿灯，放在最左边的那个标题栏（对话、扩展页，或展开的右侧边栏）。Windows/Linux 没有红绿灯，留白为 0；以后在 Windows 上用 `titleBarOverlay` 时，最右边的标题栏还要给系统窗口按钮留出位置。主进程（`src/main/terminals/shell-terminals.ts`）用 node-pty 起用户的登录 shell（`$SHELL -l`），cwd 只接受某个已列出会话或已打开 agent 的工作目录，最多同时开 16 个。
+   - 终端按会话分标签（会话有文件后以文件为键，pi 空闲关闭后重开也不丢）。所有标签的 xterm 一直挂载，只隐藏看不见的，所以切换会话不需要回放输出。shell 的生命周期和 pi 进程无关：标签关闭、会话删除、窗口关闭或退出应用时才结束。
+
 ## Renderer
 
 ### 布局
@@ -133,7 +144,8 @@ pi --mode rpc（用户安装的 pi）
 |---|---|---|
 | 左侧栏 | 新建会话、搜索、Extensions（包管理）；会话按项目（cwd）分组 | SessionIndex。pi 的会话目录本身就按 cwd 分好了 |
 | 中间 | 标题栏、对话流、底部输入框（模型和思考程度选择器放在输入框下方） | RPC 事件；`set_model`、`set_thinking_level` |
-| 右侧检查面板 | 环境（pi 版本和路径、工作目录）、上下文用量、本轮改动的文件 | PiLocator；`get_session_stats`；工具调用结果 |
+| 会话信息卡片 | 环境（pi 版本和路径、文件夹、worktree 分支）、上下文用量、费用 | PiLocator；`get_session_stats` |
+| 右侧边栏 | 终端标签 | node-pty |
 
 两侧面板都能收起。配色跟随系统的浅色或深色模式。
 
@@ -157,13 +169,13 @@ pi --mode rpc（用户安装的 pi）
 | 命令面板和斜杠命令 | cmdk（shadcn 的 Command 组件），对接 `get_commands` |
 | 可拖动分栏 | react-resizable-panels（shadcn 的 Resizable 组件） |
 | 通知 | sonner |
-| 内置终端（第三阶段） | xterm.js + node-pty |
+| 内置终端 | xterm.js + node-pty |
 
 ## 分阶段计划
 
 1. **最小可用** ✅：找到 pi 并检查版本、会话列表（读磁盘）、打开或新建会话、流式对话、中止、插话、追加（follow-up）、图片消息、切换模型和思考程度、TUI 双写检测。
 2. **第二阶段**：扩展弹窗和状态栏 ✅、token 和费用统计 ✅、手动压缩 ✅、分支切换和编辑消息 ✅。工具调用的 diff 视图 ✅（`@pierre/diffs`：编辑用 pi 结果里的 `patch`，运行中或失败时用参数里的替换，写入显示文件内容）。会话树总览和切换时生成摘要 ✅。
-3. **第三阶段**：内置终端、用 git worktree 并行跑多个会话。
+3. **第三阶段** ✅：内置终端、用 git worktree 并行跑多个会话（见"关键运行规则"第 13、14 条）。
 
 ## 待确认
 
@@ -171,7 +183,7 @@ pi --mode rpc（用户安装的 pi）
   - 和 `/login` 的差别：`pi auth login` 不加载扩展，所以由扩展提供登录的服务商不列出（仍可手动输入 id）；登录 Radius 时它会不经询问改写全局 mcp.json 里的 Radius MCP 配置，界面在 Radius 一行注明。pi 退出码为 0 只说明凭据已保存，模型目录刷新失败时它只在终端里提示，所以界面只说"已保存登录"，终端输出在结束后保留。
   - 服务商列表由桥接扩展的内部命令 `radian-providers` 提供（只用扩展的公开接口：`modelRegistry.getAll/getProvider/getProviderAuthStatus`）；没有打开的会话时，临时起一个 `pi --mode rpc --no-session` 查询后关闭。
   - 界面只能启动 `pi auth login`，不能运行任意命令；服务商 id、方式、终端尺寸和输入都在主进程严格校验。凭据由 pi 写入它自己的 auth.json，Radian 不读不存。
-  - 入口：模型选择菜单底部"Sign in to a provider…"、输入框的 `/login`。node-pty 以后也给第三阶段的内置终端用。
+  - 入口：模型选择菜单底部"Sign in to a provider…"、输入框的 `/login`。node-pty 和内置终端共用（`src/main/terminals/pty-session.ts`）。
 - ~~**最低支持的 pi 版本**~~：已定为 1.0.0。`pnpm probe:pi <pi 的 dist/cli.js>`（scripts/probe-pi.mjs）用本地模拟模型、临时配置目录，把 Radian 用到的 RPC 功能逐项跑一遍：启动、模型列表、运行和事件、图片、工具调用、插话/追加/清空队列/中止、用量统计、`get_entries`、桥接扩展加载和切换分支、扩展对话框、压缩。1.0.0 和 1.7.0 全部通过；1.0.0 的 `agent_settled` 没有 `aborted` 字段（1.1.0 才加），Radian 不依赖它。1.0.0 之前的版本没有测。pi 发新版时重跑一次。
 - **会话很多时的索引性能**：先做全量扫描，慢了再加缓存。
 - **自动压缩和项目级设置（以后做）**：Radian 计算和写入阈值时只看 pi 的用户级设置。项目里配置了 `compaction` 或用扩展注册模型的用户，项目阈值可能被盖过或没被覆盖。要做时需要读已信任项目的 `.pi/settings.json`，按 pi 的合并规则算出有效值，或请 pi 在 RPC 里暴露有效的压缩设置。

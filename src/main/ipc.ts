@@ -1,10 +1,13 @@
 import { dialog, ipcMain, net, type BrowserWindow } from "electron";
+import { realpath } from "node:fs/promises";
+import { homedir } from "node:os";
+import { isAbsolute, relative, resolve } from "node:path";
 import { IPC, type InstalledPackage, type Result, type SessionList, type StartupDefaults } from "../shared/contracts";
-import { agentInput, packageInput } from "./agent-input";
+import { agentInput, gitInput, packageInput } from "./agent-input";
 import type { AgentHost } from "./agents/host";
+import { isManagedWorktree, type Worktrees } from "./git/worktrees";
 import { loginInput } from "./login/login-input";
 import type { LoginTerminals } from "./login/login-terminals";
-import { homedir } from "node:os";
 import { parseAutoCompactSetting } from "./pi/compaction";
 import { findFd, suggestFiles } from "./pi/files";
 import { locatePi } from "./pi/locator";
@@ -12,6 +15,8 @@ import { runPiPackageCommand, searchMarket, setPackageEnabled } from "./pi/packa
 import { userEnvironment } from "./platform/user-env";
 import { createScratchDirectory } from "./scratch";
 import type { AutoCompactSettings } from "./settings";
+import type { ShellTerminals } from "./terminals/shell-terminals";
+import { terminalInput } from "./terminals/terminal-input";
 
 export function isTrustedSender(
   event: { sender: unknown; senderFrame: unknown },
@@ -32,9 +37,11 @@ export function registerIpcHandlers(
   settings: AutoCompactSettings,
   scratchRoot: string,
   readStartupDefaults: () => Promise<StartupDefaults>,
-  { piSettingsFile, loadPiRuntime }: {
+  { piSettingsFile, loadPiRuntime, terminals, worktrees }: {
     piSettingsFile: () => Promise<string>;
     loadPiRuntime: () => Promise<{ path: string; env: NodeJS.ProcessEnv }>;
+    terminals: ShellTerminals;
+    worktrees: Worktrees;
   },
 ): void {
   function handle(channel: string, fn: (input: unknown, window: BrowserWindow) => Promise<unknown>): void {
@@ -124,12 +131,70 @@ export function registerIpcHandlers(
     await login.stop(window.webContents, loginInput.stop(input).terminalId);
     return null;
   });
+  handle(IPC.terminalsCreate, (input, window) => terminals.create(window.webContents, terminalInput.create(input)));
+  handle(IPC.terminalsWrite, async (input, window) => {
+    const { terminalId, data } = terminalInput.write(input);
+    terminals.write(window.webContents, terminalId, data);
+    return null;
+  });
+  handle(IPC.terminalsResize, async (input, window) => {
+    const { terminalId, cols, rows } = terminalInput.resize(input);
+    terminals.resize(window.webContents, terminalId, cols, rows);
+    return null;
+  });
+  handle(IPC.terminalsClose, async (input, window) => {
+    await terminals.close(window.webContents, terminalInput.close(input).terminalId);
+    return null;
+  });
+  handle(IPC.gitInspect, (input) => worktrees.inspectRepo(gitInput.inspect(input).cwd));
   handle(IPC.sessionsList, listSessions);
   handle(IPC.sessionsRename, (input) => {
     const { file, name } = agentInput.renameSession(input);
     return agents.renameSession(file, name);
   });
-  handle(IPC.sessionsDelete, (input) => agents.deleteSession(agentInput.open(input).file));
+  const sessionDeletions = new Map<string, Promise<{ worktreeError?: string }>>();
+  handle(IPC.sessionsDelete, async (input) => {
+    const { file, removeWorktree } = agentInput.deleteSession(input);
+    const summary = removeWorktree ? (await listSessions()).sessions.find((session) => session.file === file) : undefined;
+    if (!summary?.worktree || !isManagedWorktree(summary.worktree.repoRoot, summary.cwd)) {
+      await agents.deleteSession(file);
+      return {};
+    }
+
+    const { repoRoot } = summary.worktree;
+    const cwd = resolve(summary.cwd);
+    // Two deletions from the same checkout must not both try to remove it.
+    const pending = sessionDeletions.get(cwd);
+    const deletion = (pending?.catch(() => {}) ?? Promise.resolve()).then(async () => {
+      await agents.deleteSession(file);
+      try {
+        // Another session in the checkout, at its root or in a folder inside it, keeps it.
+        const within = (root: string, path: string) => {
+          const rel = relative(root, path);
+          return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+        };
+        const others = (await listSessions()).sessions;
+        if (others.some((session) => within(cwd, resolve(session.cwd)))) return {};
+        const actual = await realpath(cwd).catch(() => undefined);
+        if (actual) {
+          for (const other of new Set(others.map((session) => session.cwd))) {
+            const path = await realpath(other).catch(() => undefined);
+            if (path && within(actual, path)) return {};
+          }
+        }
+        await worktrees.removeWorktree(repoRoot, cwd);
+        return {};
+      } catch (error) {
+        return { worktreeError: error instanceof Error ? error.message : String(error) };
+      }
+    });
+    sessionDeletions.set(cwd, deletion);
+    try {
+      return await deletion;
+    } finally {
+      if (sessionDeletions.get(cwd) === deletion) sessionDeletions.delete(cwd);
+    }
+  });
   // Located once, starting now: reading the login shell's environment takes far longer than a
   // search, so the first `@` should not wait for it. A miss is looked up again next time, in case
   // pi has installed fd since.
@@ -147,8 +212,20 @@ export function registerIpcHandlers(
   });
   handle(IPC.agentsOpen, (input) => agents.open(agentInput.open(input).file));
   handle(IPC.agentsCreate, async (input) => {
-    const { cwd } = agentInput.create(input);
-    return agents.create(cwd ?? (await createScratchDirectory(scratchRoot)));
+    const { cwd, worktree } = agentInput.create(input);
+    if (!worktree) return agents.create(cwd ?? (await createScratchDirectory(scratchRoot)));
+
+    const repo = await worktrees.inspectRepo(cwd);
+    if (!repo) throw new Error("The working directory is not inside a Git repository");
+    const created = await worktrees.createWorktree(repo.repoRoot, worktree.hint);
+    try {
+      return { ...(await agents.create(created.path)), worktree: created };
+    } catch (error) {
+      await worktrees.discardNewWorktree(created).catch((rollbackError) => {
+        console.error("[git] could not roll back worktree after pi failed to start:", rollbackError);
+      });
+      throw error;
+    }
   });
   handle(IPC.agentsPickDirectory, async (input, window) => {
     agentInput.none(input);

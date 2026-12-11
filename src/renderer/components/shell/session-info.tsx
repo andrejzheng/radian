@@ -1,6 +1,6 @@
-import { IconChevronDown, IconClock, IconLoader2, IconTerminal2 } from "@tabler/icons-react";
+import { IconChevronDown, IconChevronRight, IconClock, IconFolder, IconGitBranch, IconListDetails, IconLoader2, IconTerminal2 } from "@tabler/icons-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { AutoCompactSetting, SessionStats } from "../../../shared/contracts";
+import { WORKTREE_DIR, type AutoCompactSetting, type SessionStats } from "../../../shared/contracts";
 import { autoCompactLabel, contextLevel, parseAutoCompactInput, sameAutoCompact } from "@/agents/context-level";
 import { tokens, type AgentView } from "@/agents/reduce";
 import { Button } from "@/components/ui/button";
@@ -13,10 +13,13 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/utils/cn";
+import { displayPath, isScratch, projectLabel, useSessions } from "@/stores/sessions";
 import { useSettings } from "@/stores/settings";
 import { useActiveAgent, useAgents } from "@/stores/agents";
 import { usePi } from "@/stores/pi";
+import { useLayout } from "@/stores/layout";
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -88,7 +91,7 @@ function ContextMeter({ view, stats }: { view: AgentView; stats?: SessionStats }
   const near = level.level !== "ok";
   return (
     <div className="flex flex-col gap-2.5">
-      <div className="relative h-1.5 rounded-full bg-muted">
+      <div className="relative h-1.5 rounded-full bg-foreground/10">
         <div
           className={cn("h-full rounded-full", level.level === "low" ? "bg-destructive" : near ? "bg-warning" : "bg-primary")}
           style={{ width: `${Math.min(100, percent ?? 0)}%` }}
@@ -274,16 +277,68 @@ function AutoCompactControl() {
   );
 }
 
-function SessionPanels({ view }: { view: AgentView }) {
+type InfoMode = "dock" | "card";
+
+/** A section that folds to one line with a summary on the right, like Claude Code's Context row. */
+function Fold({ mode, name, title, summary, children }: {
+  mode: InfoMode;
+  name: string;
+  title: string;
+  summary?: ReactNode;
+  children: ReactNode;
+}) {
+  const key = `${mode}:${name}`;
+  const open = useLayout((s) => !!s.folds[key]);
+  const setFold = useLayout((s) => s.setFold);
+  return (
+    <section className="border-b border-border px-2 py-1.5 last:border-b-0">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setFold(key, !open)}
+        className="flex h-8 w-full items-center gap-1 rounded-md px-2 text-left outline-none hover:bg-secondary focus-visible:ring-2 focus-visible:ring-ring/50"
+      >
+        <span className="font-medium">{title}</span>
+        <IconChevronRight className={cn("size-3.5 text-muted-foreground transition-transform", open && "rotate-90")} />
+        {/* Open, the section itself shows the figures. */}
+        {!open && <span className="ml-auto flex items-center gap-2 text-[12px] text-muted-foreground tabular-nums">{summary}</span>}
+      </button>
+      {open && <div className="px-2 pt-1.5 pb-2.5">{children}</div>}
+    </section>
+  );
+}
+
+function ContextSummary({ stats }: { stats?: SessionStats }) {
+  const context = stats?.context;
+  if (!context || context.tokens === null) return null;
+  const level = contextLevel(context.tokens, context.window, context.autoCompactAt);
+  const percent = Math.min(100, context.percent ?? 0);
+  return (
+    <>
+      {percent.toFixed(0)}%
+      <span className="relative h-1 w-8 overflow-hidden rounded-full bg-foreground/10">
+        <span
+          className={cn(
+            "absolute inset-y-0 left-0 rounded-full",
+            level.level === "low" ? "bg-destructive" : level.level !== "ok" ? "bg-warning" : "bg-primary",
+          )}
+          style={{ width: `${percent}%` }}
+        />
+      </span>
+    </>
+  );
+}
+
+function SessionPanels({ view, mode }: { view: AgentView; mode: InfoMode }) {
   const stats = useStats(view);
   return (
     <>
-      <Section title="Context">
+      <Fold mode={mode} name="context" title="Context" summary={<ContextSummary stats={stats} />}>
         <ContextMeter view={view} stats={stats} />
         <AutoCompactControl />
-      </Section>
+      </Fold>
       {stats && (
-        <Section title="Usage">
+        <Fold mode={mode} name="usage" title="Usage" summary={cost(stats.cost)}>
           <div className="flex flex-col gap-1.5">
             <Figure label="Cost" value={cost(stats.cost)} />
             <Figure label="Input" value={tokens(stats.tokens.input)} />
@@ -292,30 +347,136 @@ function SessionPanels({ view }: { view: AgentView }) {
             <Figure label="Messages" value={`${stats.userMessages} sent · ${stats.toolCalls} tool calls`} />
           </div>
           <p className="mt-2.5 text-[11.5px] text-muted-foreground">Whole session, including summaries.</p>
+        </Fold>
+      )}
+    </>
+  );
+}
+
+function SessionInfoContent({ mode }: { mode: InfoMode }) {
+  const view = useActiveAgent();
+  return (
+    <>
+      <Environment />
+      {view && view.status !== "exited" ? (
+        <SessionPanels key={view.agentId} view={view} mode={mode} />
+      ) : (
+        <Section title="Context">
+          <p className="text-muted-foreground">Token usage and cost appear when a session is open.</p>
         </Section>
       )}
     </>
   );
 }
 
-export function Inspector() {
+/** Where the shown session works: its folder, and the repository and branch when it is a worktree. */
+export function useSessionPlace() {
   const view = useActiveAgent();
+  const opening = useAgents((s) => s.opening);
+  const { home, scratchRoot } = useSessions();
+  const file = view?.sessionFile ?? opening;
+  const summary = useSessions((s) => s.sessions.find((x) => x.file === file));
+  const cwd = view?.cwd ?? summary?.cwd;
+  const created = useAgents((s) => (view ? s.worktrees[view.agentId] : undefined));
+  // A new session has no summary until pi writes its file; the worktree Radian just made stands in.
+  const worktree =
+    summary?.worktree ??
+    (created && cwd ? { repoRoot: cwd.slice(0, cwd.indexOf(`/${WORKTREE_DIR}/`)), branch: created.branch } : undefined);
+  return {
+    view,
+    summary,
+    cwd,
+    worktree,
+    created,
+    home,
+    scratch: !!cwd && isScratch(cwd, scratchRoot),
+    folder: cwd ? (isScratch(cwd, scratchRoot) ? "No folder" : displayPath(cwd, home)) : undefined,
+  };
+}
+
+function Row({ icon, children, aside, title }: { icon: ReactNode; children: ReactNode; aside?: ReactNode; title?: string }) {
   return (
-    <aside className="flex w-72 shrink-0 flex-col border-l border-border bg-panel text-[13px]">
-      <div className="app-drag h-12 shrink-0 border-b border-border" />
-      <Section title="Environment">
-        <div className="flex items-start gap-2.5">
-          <IconTerminal2 className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-          <PiRow />
-        </div>
-      </Section>
-      {view && view.status !== "exited" ? (
-        <SessionPanels key={view.agentId} view={view} />
-      ) : (
-        <Section title="Context">
-          <p className="text-muted-foreground">Token usage and cost appear when a session is open.</p>
-        </Section>
+    <div className="flex items-center gap-2.5 py-1" title={title}>
+      <span className="text-muted-foreground [&_svg]:size-4">{icon}</span>
+      <div className="min-w-0 flex-1">{children}</div>
+      {aside}
+    </div>
+  );
+}
+
+function Environment() {
+  const { cwd, worktree, created, home, scratch } = useSessionPlace();
+  return (
+    <Section title="Environment">
+      <Row icon={<IconTerminal2 />}>
+        <PiRow />
+      </Row>
+      {cwd && (
+        <Row icon={<IconFolder />} title={cwd}>
+          {scratch ? (
+            <div className="text-muted-foreground">No folder</div>
+          ) : (
+            <div className="truncate">
+              {projectLabel(worktree?.repoRoot ?? cwd, home)}
+              <span className="text-muted-foreground"> · {displayPath(worktree?.repoRoot ?? cwd, home)}</span>
+            </div>
+          )}
+        </Row>
       )}
+      {worktree && (
+        <Row
+          icon={<IconGitBranch className={created?.fallbackReason ? "text-warning" : undefined} />}
+          title={[cwd, created && `Branched from ${created.base}`, created?.fallbackReason].filter(Boolean).join("\n")}
+          aside={<span className="text-[12px] text-muted-foreground">Worktree</span>}
+        >
+          <div className="truncate">{worktree.branch ?? "detached"}</div>
+        </Row>
+      )}
+    </Section>
+  );
+}
+
+/**
+ * The header's session-info toggle, as in Claude Code: it docks the details beside the conversation
+ * (SessionInfoDock), or, while the side pane takes that room, shows them in a card over the conversation.
+ */
+export function SessionInfoButton() {
+  const { info, side, toggleInfo, setInfo } = useLayout();
+  const props = {
+    "aria-label": "Session info",
+    "aria-pressed": info,
+    title: "Session info",
+    className: cn(info && "bg-secondary text-foreground"),
+  };
+  if (!side)
+    return (
+      <Button variant="ghost" size="icon-sm" {...props} onClick={toggleInfo}>
+        <IconListDetails />
+      </Button>
+    );
+  return (
+    <Popover open={info} onOpenChange={setInfo}>
+      <PopoverTrigger render={<Button variant="ghost" size="icon-sm" {...props} />}>
+        <IconListDetails />
+      </PopoverTrigger>
+      <PopoverContent align="end" className="flex max-h-[min(640px,calc(100vh-72px))] w-[380px] flex-col overflow-y-auto text-[13px]">
+        <SessionInfoContent mode="card" />
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/** The docked session details: under the header, beside the transcript, while the side pane is closed. */
+export function SessionInfoDock() {
+  const sidebar = useLayout((s) => s.sidebar);
+  return (
+    <aside
+      aria-label="Session info"
+      className="flex w-[320px] min-w-[240px] shrink-0 flex-col overflow-y-auto border-l border-border text-[13px]"
+      // The conversation keeps at least 420px, as it does beside the side pane.
+      style={{ maxWidth: `calc(100vw - ${(sidebar ? 256 : 0) + 420}px)` }}
+    >
+      <SessionInfoContent mode="dock" />
     </aside>
   );
 }

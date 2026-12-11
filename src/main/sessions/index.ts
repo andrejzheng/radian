@@ -2,8 +2,9 @@ import { watch } from "node:fs";
 import { lstat, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { SessionList, SessionSummary } from "../../shared/contracts";
+import type { SessionList, SessionSummary, WorktreeLink } from "../../shared/contracts";
 import { parseSessionFile } from "./parse";
+import { readWorktreeLink } from "./worktree-link";
 
 /** What the index knows; the caller adds the home and scratch directories. */
 export type IndexedSessions = Omit<SessionList, "home" | "scratchRoot">;
@@ -104,6 +105,7 @@ export class SessionIndex {
   private async scan(): Promise<IndexedSessions> {
     const root = (this.root ??= await this.loadRoot());
     const nextCache = new Map<string, CachedFile>();
+    const worktrees = new Map<string, WorktreeLink | undefined>();
     const sessions: SessionSummary[] = [];
     // The configured root may be a symlink; nested symlinks are still not followed.
     const rootInfo = await stat(root).catch((error: unknown) => {
@@ -129,7 +131,11 @@ export class SessionIndex {
           }
         }
         nextCache.set(file, { mtimeMs, size, summary });
-        if (summary) sessions.push(summary);
+        if (summary) {
+          if (!worktrees.has(summary.cwd)) worktrees.set(summary.cwd, await readWorktreeLink(summary.cwd));
+          const worktree = worktrees.get(summary.cwd);
+          sessions.push(worktree ? { ...summary, worktree } : summary);
+        }
       }
     } else this.closeWatcher();
 

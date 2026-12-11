@@ -6,7 +6,6 @@ import {
   IconChevronRight,
   IconDots,
   IconDownload,
-  IconLayoutSidebar,
   IconLoader2,
   IconPackage,
   IconPuzzle,
@@ -35,12 +34,12 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Switch } from "@/components/ui/switch";
 import { isNpmSourceFor, npmSource, useExtensions } from "@/stores/extensions";
-import { useLayout } from "@/stores/layout";
 import { displayPath, useSessions } from "@/stores/sessions";
 import { usePi } from "@/stores/pi";
 import { cn } from "@/utils/cn";
 import { relativeTime } from "@/utils/time";
 import { PiGate } from "../shell/pi-status";
+import { useLeadOwner, WindowLead } from "../shell/window-lead";
 
 type Tab = "installed" | "browse";
 
@@ -113,15 +112,13 @@ export function ExtensionsPage() {
 }
 
 function Header({ tab, onTab }: { tab: Tab; onTab: (tab: Tab) => void }) {
-  const { sidebar, toggleSidebar } = useLayout();
+  const lead = useLeadOwner() === "extensions";
   const installedCount = useExtensions((s) => s.listing?.packages.length);
   return (
     <header
-      className={cn("app-drag flex h-12 shrink-0 items-center gap-3 border-b border-border pr-3", sidebar ? "pl-3" : "pl-20")}
+      className={cn("app-drag flex h-12 shrink-0 items-center gap-3 border-b border-border pr-3", lead ? "pl-2" : "pl-4")}
     >
-      <Button variant="ghost" size="icon-sm" aria-label="Toggle sidebar" onClick={toggleSidebar}>
-        <IconLayoutSidebar />
-      </Button>
+      {lead && <WindowLead />}
       <h1 className="text-[13.5px] font-medium">Extensions</h1>
       <div role="tablist" aria-label="Extensions" className="ml-2 flex items-center gap-0.5 rounded-lg bg-muted p-0.5">
         <TabButton selected={tab === "installed"} onClick={() => onTab("installed")}>

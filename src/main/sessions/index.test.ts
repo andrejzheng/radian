@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { chmod, mkdir, mkdtemp, rm, symlink, unlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionIndex } from "./index";
 import { parseSessionFile } from "./parse";
@@ -77,6 +77,37 @@ describe("SessionIndex", () => {
     await writeSession(first, "new", mtime);
     expect((await index.list()).sessions.map(({ id }) => id)).toEqual(["second", "new"]);
     expect(parseFile).toHaveBeenCalledTimes(3);
+  });
+
+  it("reads a linked worktree's root and branch and refreshes HEAD without rereading the session files", async () => {
+    const repoRoot = join(temp, "repo");
+    const cwd = join(temp, "linked");
+    const gitdir = join(repoRoot, ".git", "worktrees", "linked");
+    const dotGit = join(cwd, ".git");
+    const head = join(gitdir, "HEAD");
+    await mkdir(cwd);
+    await mkdir(gitdir, { recursive: true });
+    await writeFile(dotGit, `gitdir: ${relative(cwd, gitdir)}\n`);
+    await writeFile(head, "ref: refs/heads/radian/a-task\n");
+    await writeSession(join(root, "one.jsonl"), "one");
+    await writeSession(join(root, "two.jsonl"), "two");
+
+    const parseFile = vi.fn(async (file: string) => {
+      const summary = await parseSessionFile(file);
+      return summary && { ...summary, cwd };
+    });
+    const { index } = setup(parseFile);
+    expect((await index.list()).sessions.map((session) => session.worktree))
+      .toStrictEqual(Array(2).fill({ repoRoot, branch: "radian/a-task" }));
+
+    await writeFile(dotGit, `gitdir: ${gitdir}\r\n`);
+    await writeFile(head, `${"a".repeat(40)}\n`);
+    expect((await index.list()).sessions.map((session) => session.worktree))
+      .toStrictEqual(Array(2).fill({ repoRoot }));
+
+    await unlink(head);
+    expect((await index.list()).sessions.every((session) => session.worktree === undefined)).toBe(true);
+    expect(parseFile).toHaveBeenCalledTimes(2);
   });
 
   it("follows a symlinked root", async () => {

@@ -1,8 +1,11 @@
 import { Popover } from "@base-ui/react/popover";
-import { IconCheck, IconChevronDown, IconFolder, IconFolderOpen, IconFolderPlus } from "@tabler/icons-react";
+import { IconCheck, IconChevronDown, IconFolder, IconFolderOpen, IconFolderPlus, IconGitBranch } from "@tabler/icons-react";
 import { useMemo, useState, type ReactNode } from "react";
 import { newSessionFolder, useAgents } from "@/stores/agents";
 import { displayPath, projectLabel, recentFolders, useSessions } from "@/stores/sessions";
+import { Switch } from "@/components/ui/switch";
+import { useRepo, useWorktrees } from "@/stores/worktrees";
+import { WORKTREE_BRANCH_PREFIX } from "../../../shared/contracts";
 import { cn } from "@/utils/cn";
 
 /** The New screen's folder and the folders to offer: the chosen one first if it has no sessions yet. */
@@ -154,5 +157,35 @@ export function FolderPicker() {
         </Popover.Positioner>
       </Popover.Portal>
     </Popover.Root>
+  );
+}
+
+/**
+ * Next to the New screen's folder: start the session in its own git worktree, so sessions in the
+ * same repository can run side by side without touching each other's files. Shown for git folders only.
+ */
+export function WorktreeToggle() {
+  const { folder } = useFolders();
+  const repo = useRepo(folder);
+  const on = useWorktrees((s) => !!folder && !!s.wanted[folder]);
+  const setWanted = useWorktrees((s) => s.setWanted);
+  if (!folder || !repo) return null;
+  const base = repo.defaultBranch ? `origin/${repo.defaultBranch}` : "the current HEAD";
+  return (
+    <label
+      title={
+        on
+          ? `Runs in a new worktree on a ${WORKTREE_BRANCH_PREFIX}… branch, based on ${base}. Uncommitted changes in the folder are not included.`
+          : "Runs in the folder itself. Switch on to give this session its own git worktree."
+      }
+      className={cn(
+        "flex h-7 cursor-default items-center gap-1.5 rounded-md px-2 text-[12.5px] hover:bg-muted has-focus-visible:ring-2 has-focus-visible:ring-ring/50 [&>svg]:size-3.5 [&>svg]:shrink-0",
+        on ? "text-foreground" : "text-muted-foreground hover:text-foreground",
+      )}
+    >
+      <IconGitBranch />
+      Worktree
+      <Switch checked={on} onCheckedChange={(next) => setWanted(folder, next)} className="ml-0.5 focus-visible:ring-0" />
+    </label>
   );
 }

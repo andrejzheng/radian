@@ -4,6 +4,7 @@ import { useAgents } from "@/stores/agents";
 import { useLayout } from "@/stores/layout";
 import { cn } from "@/utils/cn";
 import { SessionList } from "./session-list";
+import { WindowLead } from "./window-lead";
 
 function NavItem({
   icon,
@@ -40,8 +41,10 @@ export function Sidebar() {
   const onNew = useAgents((s) => !s.active && !s.opening) && view === "chat";
   return (
     <aside className="flex w-64 shrink-0 flex-col border-r border-border bg-sidebar">
-      {/* Leaves room for the macOS traffic lights. */}
-      <div className="app-drag h-12 shrink-0" />
+      {/* The window's title bar starts here while the sidebar is open: traffic lights, then the toggle. */}
+      <div className="app-drag flex h-12 shrink-0 items-center px-2">
+        <WindowLead fill />
+      </div>
       <nav className="flex flex-col gap-0.5 px-2">
         <NavItem icon={<IconPlus />} label="New" selected={onNew} onClick={() => {
             startNew();

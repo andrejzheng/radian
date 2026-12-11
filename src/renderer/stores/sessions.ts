@@ -13,7 +13,13 @@ interface SessionsState {
   /** Resolves to the failure message, if any; the list itself updates when the index sees the change. */
   rename(file: string, name: string): Promise<string | undefined>;
   /** Moves the session file to the Trash; resolves to the failure message, if any. */
-  remove(file: string): Promise<string | undefined>;
+  /**
+   * `error` when the session was not deleted. `worktreeError` when it was, but git kept the worktree
+   * `removeWorktree` asked to remove.
+   */
+  remove(file: string, removeWorktree: boolean): Promise<{ error?: string; worktreeError?: string }>;
+  /** A worktree git kept when its session was deleted, with git's reason; shown until dismissed. */
+  worktreeKept?: { path: string; message: string };
 }
 
 async function attempt(run: () => Promise<{ ok: true } | { ok: false; error: { message: string } }>): Promise<string | undefined> {
@@ -44,11 +50,17 @@ export const useSessions = create<SessionsState>((set) => ({
   rename(file, name) {
     return attempt(() => window.radian.sessions.rename({ file, name }));
   },
-  async remove(file) {
-    const failure = await attempt(() => window.radian.sessions.delete({ file }));
+  async remove(file, removeWorktree) {
+    let worktreeError: string | undefined;
+    const error = await attempt(async () => {
+      const result = await window.radian.sessions.delete({ file, ...(removeWorktree ? { removeWorktree } : {}) });
+      if (result.ok) worktreeError = result.data.worktreeError;
+      return result;
+    });
+    if (error !== undefined) return { error };
     // Dropped at once, so the row does not linger until the index notices the file is gone.
-    if (!failure) set((s) => ({ sessions: s.sessions.filter((session) => session.file !== file) }));
-    return failure;
+    set((s) => ({ sessions: s.sessions.filter((session) => session.file !== file) }));
+    return { worktreeError };
   },
 }));
 
@@ -74,7 +86,12 @@ export function projectLabel(cwd: string, home: string | undefined): string {
   return path === "~" ? "~" : (path.split("/").at(-1) ?? path);
 }
 
-/** Folders that have sessions, most recently used first, leaving out no-folder sessions. */
+/** The project a session belongs to: its folder, or the main checkout when it runs in a git worktree. */
+export function projectFolder(session: Pick<SessionSummary, "cwd" | "worktree">): string {
+  return session.worktree?.repoRoot ?? session.cwd;
+}
+
+/** Projects that have sessions, most recently used first, leaving out no-folder sessions. */
 export function recentFolders(sessions: SessionSummary[], scratchRoot: string | undefined): string[] {
-  return [...new Set(sessions.map((s) => s.cwd).filter((cwd) => !isScratch(cwd, scratchRoot)))];
+  return [...new Set(sessions.filter((s) => !isScratch(s.cwd, scratchRoot)).map(projectFolder))];
 }

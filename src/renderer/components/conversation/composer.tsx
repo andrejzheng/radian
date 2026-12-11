@@ -11,7 +11,7 @@ import { runBuiltin, useCommandMenu, usePiCommands } from "./command-menu";
 import { useMentionMenu } from "./mention-menu";
 import { QueuedMessages } from "./queue";
 import { DialogCard } from "./dialog";
-import { FolderPicker } from "./folder-picker";
+import { FolderPicker, WorktreeToggle } from "./folder-picker";
 import { ModelPicker, StartupModelPicker, StartupThinkingPicker, ThinkingPicker } from "./pickers";
 
 /** Stable empty list, so the selector does not return a new array every render. */
@@ -297,8 +297,9 @@ export function Composer({ view }: { view?: AgentView }) {
         </div>
       </div>
       {isNew && (
-        <div className="flex items-center px-1 pt-2">
+        <div className="flex items-center gap-1 px-1 pt-2">
           <FolderPicker />
+          <WorktreeToggle />
         </div>
       )}
       {view && <Widgets widgets={view.ui.widgets} placement="belowEditor" />}
