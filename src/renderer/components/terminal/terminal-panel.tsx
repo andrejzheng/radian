@@ -1,7 +1,9 @@
 import { useEffect, useRef } from "react";
 import { MAX_SHELL_TERMINALS } from "../../../shared/contracts";
+import { newSessionFolder, useActiveAgent, useAgents } from "@/stores/agents";
 import { useLayout } from "@/stores/layout";
-import { useTerminals, type TerminalTab } from "@/stores/terminals";
+import { useSessions } from "@/stores/sessions";
+import { terminalScope, useTerminals, type TerminalTab } from "@/stores/terminals";
 import { cn } from "@/utils/cn";
 import { mountXterm } from "./xterm";
 
@@ -94,8 +96,7 @@ function ShellTerminal({ scope, tab, visible }: { scope: string; tab: TerminalTa
 /**
  * Every session's shells, filling the side pane below its tabs. All stay mounted, hidden unless they
  * are the shown session's selected tab, so switching back finds them as they were.
- * `current` is the shown session (scope and folder), or undefined on the New screen. With no tab to
- * show, the side pane puts its launcher over this.
+ * `current` is where terminals open now (see useTerminalPlace). With no tab to show, the side pane puts its launcher over this.
  */
 export function TerminalView({ current, shown }: { current?: { scope: string; cwd: string }; shown: boolean }) {
   const { tabs, selected } = useTerminals();
@@ -109,6 +110,26 @@ export function TerminalView({ current, shown }: { current?: { scope: string; cw
       )}
     </div>
   );
+}
+
+/** The New screen's terminals, apart from every session's. */
+const NEW_SCREEN_SCOPE = "new";
+
+/**
+ * Where a terminal opens now: the shown session's folder, or on the New screen the folder chosen
+ * there (the home folder for No folder). Undefined while a session is opening.
+ */
+export function useTerminalPlace(): { scope: string; cwd: string } | undefined {
+  const view = useActiveAgent();
+  const opening = useAgents((s) => s.opening);
+  const choice = useAgents((s) => s.newFolder);
+  const home = useSessions((s) => s.home);
+  // The default folder is the most recent project, so follow the session list too.
+  useSessions((s) => s.sessions);
+  if (view) return { scope: terminalScope(view), cwd: view.cwd };
+  if (opening) return undefined;
+  const cwd = newSessionFolder(choice) ?? home;
+  return cwd ? { scope: NEW_SCREEN_SCOPE, cwd } : undefined;
 }
 
 /** Whether another shell may start: the main process allows MAX_SHELL_TERMINALS across all sessions. */

@@ -7,11 +7,10 @@ import {
   IconX,
 } from "@tabler/icons-react";
 import type { PointerEvent as ReactPointerEvent } from "react";
-import { TerminalView, useTerminalRoom } from "@/components/terminal/terminal-panel";
+import { TerminalView, useTerminalPlace, useTerminalRoom } from "@/components/terminal/terminal-panel";
 import { Button } from "@/components/ui/button";
-import { useActiveAgent } from "@/stores/agents";
 import { MIN_SIDE_WIDTH, useLayout } from "@/stores/layout";
-import { terminalScope, useTerminals } from "@/stores/terminals";
+import { useTerminals } from "@/stores/terminals";
 import { cn } from "@/utils/cn";
 import { SideLauncher } from "./side-launcher";
 import { useLeadOwner, WindowLead } from "./window-lead";
@@ -113,8 +112,7 @@ function TerminalTabs({ scope, cwd }: { scope: string; cwd: string }) {
  */
 export function SidePane({ visible }: { visible: boolean }) {
   const { side, sideExpanded, sideWidth, sidebar, toggleSide, toggleSideExpanded } = useLayout();
-  const agent = useActiveAgent();
-  const current = agent ? { scope: terminalScope(agent), cwd: agent.cwd } : undefined;
+  const current = useTerminalPlace();
   const shown = visible && side;
   const expanded = shown && sideExpanded;
   const lead = useLeadOwner() === "side" && shown;

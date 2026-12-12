@@ -3,14 +3,13 @@ import { Composer } from "@/components/conversation/composer";
 import { FolderShortcuts } from "@/components/conversation/folder-picker";
 import { SessionTree } from "@/components/conversation/session-tree";
 import { NoticeLine, Transcript } from "@/components/conversation/transcript";
-import { useTerminalShortcut } from "@/components/terminal/terminal-panel";
+import { useTerminalPlace, useTerminalShortcut } from "@/components/terminal/terminal-panel";
 import { useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { NEW_DRAFT, newSessionFolder, useActiveAgent, useAgents } from "@/stores/agents";
 import { useLayout } from "@/stores/layout";
 import { usePi } from "@/stores/pi";
 import { projectLabel, sessionTitle, useSessions } from "@/stores/sessions";
-import { terminalScope, useTerminals } from "@/stores/terminals";
 import { PiGate } from "./pi-status";
 import { SessionInfoButton, SessionInfoDock, useSessionPlace } from "./session-info";
 import { useLeadOwner, WindowLead } from "./window-lead";
@@ -164,9 +163,7 @@ function ErrorLine({ text }: { text: string }) {
 
 export function Conversation() {
   const view = useActiveAgent();
-  const scope = view && terminalScope(view);
-  const current = view && scope ? { scope, cwd: view.cwd } : undefined;
-  useTerminalShortcut(current);
+  useTerminalShortcut(useTerminalPlace());
   // Docked while the side pane is closed; with the pane open, the header button shows a card instead.
   const dock = useLayout((s) => s.info && !s.side);
   return (

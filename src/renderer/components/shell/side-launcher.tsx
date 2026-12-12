@@ -3,7 +3,7 @@ import { useEffect, useRef, type KeyboardEvent } from "react";
 import { useTerminalRoom } from "@/components/terminal/terminal-panel";
 import { useTerminals } from "@/stores/terminals";
 
-/** The shown session: its terminal scope and folder. Undefined on the New screen. */
+/** Where a terminal opens now (see useTerminalPlace). Undefined while a session is opening. */
 type Current = { scope: string; cwd: string } | undefined;
 
 interface SideTool {
@@ -29,7 +29,7 @@ const SIDE_TOOLS: SideTool[] = [
 function useBlocked(current: Current): Record<string, string | undefined> {
   const room = useTerminalRoom();
   return {
-    terminal: !current ? "Open or start a session to use a terminal in its folder" : !room ? "Close a terminal to open another" : undefined,
+    terminal: !current ? "Waiting for the session to open" : !room ? "Close a terminal to open another" : undefined,
   };
 }
 
