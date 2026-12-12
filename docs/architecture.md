@@ -122,6 +122,8 @@ pi --mode rpc（用户安装的 pi）
    - 安装和删除直接运行 pi 的公开命令 `pi install npm:<名称>`、`pi remove <source>`（参数数组，不经 shell）；安装只接受合法的 npm 包名，删除和开关只接受当前列表里的 source。同一时间只跑一个改动。
    - 市场数据：pi.dev/packages 还没有公开 API（`/api/*` 保留），它列的是 npm 上带 `pi-package` 关键词的包。Radian 在主进程查 npm 官方搜索接口（`keywords:pi-package`），排序和数量与 pi.dev 不完全一致，页面上给出 pi.dev 链接。安装前的确认框提醒包会以用户的权限运行代码。
    - 每次改动后调 `reloadForSettings()`：空闲会话原地重启加载新的包，运行中的等这一轮结束；New 界面的命令列表重新读取。
+   - 更新检测照 pi 终端版启动时的做法：桥接内部命令 `radian-package-updates` 调 pi 的 `DefaultPackageManager.checkForAvailableUpdates()`（npm 和 git 来源，跳过本地路径和锁定版本），只取用户级；npm 包再用 pi 的 `getLatestNpmVersion` 取目标版本，取不到就只标"有更新"。查询进程同样带 `PI_OFFLINE=1` 启动、绝不安装，只在检查那一步去掉（用户自己设了离线就不去掉）。启动时、每 6 小时、打开 Extensions 页（5 分钟内查过就跳过）和点 Refresh 时检查，失败不提示；侧栏 Extensions 显示可更新数。
+   - 更新运行 `pi update --extension <source>` / `pi update --extensions`，都带 `--no-approve`（只动用户级包；`--extension` 让 source 不会被当成 pi 自身的 `self`/`pi`）。更新会逐个进行，失败时也可能已改了一部分，所以失败也重载会话；结束后重新检查，以 pi 的实际结果为准。
 
 13. **worktree 并行会话照搬 Claude Code 的做法**。每个会话本来就有自己的 pi 进程，worktree 解决的是同一个仓库里的并行会话会改到对方文件的问题。
    - New 界面选中的文件夹在 git 仓库里时，显示 Worktree 开关，按文件夹分别记住开关状态。打开后，发出第一条消息时由主进程（`src/main/git/worktrees.ts`）建 worktree，再在里面启动 pi：路径 `<主仓库>/.radian/worktrees/<slug>-<6hex>`，分支 `radian/<同名>`，slug 取首条消息的前几个词。`.radian/worktrees/` 会写进主仓库的 `.git/info/exclude`，所以主工作区的 `git status` 看不到它。

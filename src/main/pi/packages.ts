@@ -45,23 +45,39 @@ export function isValidNpmPackageName(name: string): boolean {
 }
 
 /**
- * Runs `pi install` / `pi remove` from pi's agent directory (the folder of `settingsFile`): relative
- * local sources in user settings are relative to it, and `pi remove` resolves its argument from the
- * working directory, so anywhere else it could match a different package.
+ * Runs `pi install` / `pi remove` / `pi update` from pi's agent directory (the folder of
+ * `settingsFile`): relative local sources in user settings are relative to it, and pi resolves a
+ * source argument from the working directory, so anywhere else it could match a different package.
+ * There is no project there, so `pi update` without a source updates the user's packages only.
  */
 export async function runPiPackageCommand(
   loadRuntime: () => Promise<{ path: string; env: NodeJS.ProcessEnv }>,
   settingsFile: string,
-  command: "install" | "remove",
-  value: string,
+  command: "install" | "remove" | "update",
+  value?: string,
 ): Promise<void> {
   // pi treats a leading dash as an option, including --help which exits successfully.
-  if (command === "remove" && value.startsWith("-")) throw new Error("Package source cannot start with a dash.");
+  if (command !== "install" && value?.startsWith("-")) throw new Error("Package source cannot start with a dash.");
+  if (command !== "update" && !value) throw new Error(`pi ${command} needs a package.`);
+  const args = command === "install" ? ["install", `npm:${value}`]
+    : command === "remove" ? ["remove", value!]
+    // `--extension` keeps a source from being read as pi's own `self` or `pi` target.
+    // `--no-approve` leaves out project packages, should pi's agent directory be a trusted project.
+    : [...(value ? ["update", "--extension", value] : ["update", "--extensions"]), "--no-approve"];
   const { path, env } = await loadRuntime();
-  const source = command === "install" ? `npm:${value}` : value;
-  await new Promise<void>((resolve, reject) => {
-    const child = execFile(path, [command, source], {
-      cwd: dirname(settingsFile), env, timeout: PACKAGE_COMMAND_TIMEOUT_MS, maxBuffer: 10 * 1024 * 1024,
+  await execPi(path, args, { cwd: dirname(settingsFile), env }, `pi ${command}`);
+}
+
+/** Runs one pi command to completion; a failure carries the end of pi's output, which explains it. */
+export function execPi(
+  path: string,
+  args: string[],
+  { cwd, env, timeout = PACKAGE_COMMAND_TIMEOUT_MS }: { cwd: string; env: NodeJS.ProcessEnv; timeout?: number },
+  label: string,
+): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const child = execFile(path, args, {
+      cwd, env, timeout, maxBuffer: 10 * 1024 * 1024,
     }, (error, stdout, stderr) => {
       if (!error) {
         resolve();
@@ -69,7 +85,7 @@ export async function runPiPackageCommand(
       }
       const output = [stdout, stderr].filter(Boolean).join("\n").trimEnd().slice(-2_000);
       const detail = error.code ?? (error.killed && error.signal === "SIGTERM" ? "timed out" : error.signal);
-      reject(new Error(`pi ${command} failed${detail == null ? "" : ` (${detail})`}.${output ? `\n${output}` : ""}`));
+      reject(new Error(`${label} failed${detail == null ? "" : ` (${detail})`}.${output ? `\n${output}` : ""}`));
     });
     child.stdin?.end();
   });

@@ -362,6 +362,13 @@ export interface PackageListing {
   installFailures: { source: string; message: string }[];
 }
 
+/** A user package with a newer release, by pi's own check (npm and git sources; local and pinned ones never). */
+export interface PackageUpdate {
+  source: string;
+  /** The npm version an update installs, when pi can say; git packages have none. */
+  latest?: string;
+}
+
 /** A package in the pi package gallery (npm packages with the `pi-package` keyword). */
 export interface MarketPackage {
   /** npm package name; installs as `npm:<name>`. */
@@ -427,6 +434,8 @@ export interface AgentEventBatch {
 
 export const IPC = {
   piStatus: "pi:status",
+  piNewerVersion: "pi:newer-version",
+  piUpdate: "pi:update",
   sessionsList: "sessions:list",
   sessionsRename: "sessions:rename",
   sessionsDelete: "sessions:delete",
@@ -467,6 +476,9 @@ export const IPC = {
   packagesSetEnabled: "packages:set-enabled",
   packagesInstall: "packages:install",
   packagesRemove: "packages:remove",
+  packagesUpdates: "packages:updates",
+  packagesUpdate: "packages:update",
+  packagesUpdateAll: "packages:update-all",
   marketSearch: "market:search",
   terminalsCreate: "terminals:create",
   terminalsWrite: "terminals:write",
@@ -482,6 +494,16 @@ export interface RadianApi {
   platform: string;
   pi: {
     status(): Promise<Result<PiStatus>>;
+    /**
+     * pi's status now, and the latest pi release when it is newer than that pi, else null (as pi's own
+     * check).
+     */
+    newerVersion(): Promise<Result<{ status: PiStatus; newer: string | null }>>;
+    /**
+     * Runs `pi update --self`; when a newer pi is then found, open sessions restart on it between turns.
+     * Resolves to pi's status afterwards; a failure carries pi's explanation.
+     */
+    update(): Promise<Result<PiStatus>>;
   };
   /**
    * Signing in runs pi's own `pi auth login <provider>` in a terminal Radian shows: pi has no login over
@@ -612,6 +634,12 @@ export interface RadianApi {
     install(input: { name: string }): Promise<Result<null>>;
     /** `pi remove <source>`; only sources in the current listing. */
     remove(input: { source: string }): Promise<Result<null>>;
+    /** Asks pi which user packages have a newer release (network; pi's own startup check). */
+    updates(): Promise<Result<PackageUpdate[]>>;
+    /** `pi update --extension <source>`; only sources in the current listing. */
+    update(input: { source: string }): Promise<Result<null>>;
+    /** `pi update --extensions`: every user package. */
+    updateAll(): Promise<Result<null>>;
   };
   market: {
     /** Searches npm for `pi-package` packages; `from` is the offset in results. */

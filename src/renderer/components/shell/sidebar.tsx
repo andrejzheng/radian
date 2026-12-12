@@ -1,6 +1,7 @@
 import { IconPlus, IconPuzzle, IconSearch } from "@tabler/icons-react";
 import type { ReactNode } from "react";
 import { useAgents } from "@/stores/agents";
+import { useExtensions } from "@/stores/extensions";
 import { useLayout } from "@/stores/layout";
 import { cn } from "@/utils/cn";
 import { SessionList } from "./session-list";
@@ -11,11 +12,14 @@ function NavItem({
   label,
   selected,
   onClick,
+  count,
 }: {
   icon: ReactNode;
   label: string;
   selected?: boolean;
   onClick?: () => void;
+  /** A number shown at the end, such as available updates. */
+  count?: number;
 }) {
   return (
     <button
@@ -30,6 +34,11 @@ function NavItem({
     >
       {icon}
       {label}
+      {!!count && (
+        <span className="ml-auto rounded-full bg-primary px-1.5 text-[10.5px] leading-4 font-medium text-primary-foreground tabular-nums">
+          {count}
+        </span>
+      )}
     </button>
   );
 }
@@ -38,6 +47,7 @@ export function Sidebar() {
   const startNew = useAgents((s) => s.startNew);
   const view = useLayout((s) => s.view);
   const showView = useLayout((s) => s.showView);
+  const updateCount = useExtensions((s) => Object.keys(s.updates).length);
   const onNew = useAgents((s) => !s.active && !s.opening) && view === "chat";
   return (
     <aside className="flex w-64 shrink-0 flex-col border-r border-border bg-sidebar">
@@ -55,6 +65,7 @@ export function Sidebar() {
         <NavItem
           icon={<IconPuzzle />}
           label="Extensions"
+          count={updateCount}
           selected={view === "extensions"}
           onClick={() => showView("extensions")}
         />

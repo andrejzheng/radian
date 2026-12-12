@@ -65,6 +65,53 @@ async function listPackages(manager, settings) {
   return { packages, local, installFailures: [...failures.values()] };
 }
 
+async function packageManager() {
+  const { SettingsManager, DefaultPackageManager, getAgentDir } =
+    await import("@earendil-works/pi-coding-agent").catch(() => ({}));
+  if (typeof SettingsManager?.create !== "function" ||
+      typeof DefaultPackageManager !== "function" || typeof getAgentDir !== "function")
+    throw new Error(PACKAGE_MANAGER_UNAVAILABLE);
+  const cwd = process.cwd();
+  const agentDir = getAgentDir();
+  const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: false });
+  if (typeof settingsManager?.getGlobalSettings !== "function") throw new Error(PACKAGE_MANAGER_UNAVAILABLE);
+  return { manager: new DefaultPackageManager({ cwd, agentDir, settingsManager }), settingsManager };
+}
+
+/**
+ * pi's own check, as its terminal app runs it at startup: npm and git packages, skipping local paths
+ * and pinned versions. For npm packages it also names the version an update installs, when pi's
+ * package manager can say.
+ */
+async function listPackageUpdates(manager, online) {
+  if (typeof manager.checkForAvailableUpdates !== "function") throw new Error(PACKAGE_MANAGER_UNAVAILABLE);
+  // This pi started offline so its startup installs nothing; only the check itself goes online.
+  const offline = process.env.PI_OFFLINE;
+  if (online) delete process.env.PI_OFFLINE;
+  try {
+    return await checkPackageUpdates(manager);
+  } finally {
+    if (offline === undefined) delete process.env.PI_OFFLINE;
+    else process.env.PI_OFFLINE = offline;
+  }
+}
+
+async function checkPackageUpdates(manager) {
+  const updates = (await manager.checkForAvailableUpdates()).filter(({ scope }) => scope === "user");
+  return Promise.all(updates.map(async ({ source, type }) => {
+    let latest;
+    if (type === "npm" && typeof manager.parseSource === "function" && typeof manager.getLatestNpmVersion === "function") {
+      try {
+        const parsed = manager.parseSource(source);
+        latest = await manager.getLatestNpmVersion(parsed.version ? parsed.spec : parsed.name, parsed.range);
+      } catch {
+        // The update is still there; only its version is unknown.
+      }
+    }
+    return { source, ...(typeof latest === "string" ? { latest } : {}) };
+  }));
+}
+
 export default function (pi) {
   pi.registerCommand("radian-navigate", {
     description: "Switch the session branch (Radian internal use)",
@@ -130,20 +177,27 @@ export default function (pi) {
     description: "List user packages (Radian internal use)",
     async handler(requestId, ctx) {
       try {
-        const { SettingsManager, DefaultPackageManager, getAgentDir } =
-          await import("@earendil-works/pi-coding-agent").catch(() => ({}));
-        if (typeof SettingsManager?.create !== "function" ||
-            typeof DefaultPackageManager !== "function" || typeof getAgentDir !== "function")
-          throw new Error(PACKAGE_MANAGER_UNAVAILABLE);
-        const cwd = process.cwd();
-        const agentDir = getAgentDir();
-        const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: false });
-        if (typeof settingsManager?.getGlobalSettings !== "function") throw new Error(PACKAGE_MANAGER_UNAVAILABLE);
-        const manager = new DefaultPackageManager({ cwd, agentDir, settingsManager });
+        const { manager, settingsManager } = await packageManager();
         if (typeof manager.resolve !== "function" || typeof manager.listConfiguredPackages !== "function")
           throw new Error(PACKAGE_MANAGER_UNAVAILABLE);
         const listing = await listPackages(manager, settingsManager.getGlobalSettings());
         report(ctx, requestId, { status: "ok", listing });
+      } catch (error) {
+        report(ctx, requestId, { status: "error", message: error instanceof Error ? error.message : String(error) });
+      }
+    },
+  });
+
+  pi.registerCommand("radian-package-updates", {
+    description: "List user packages with updates (Radian internal use)",
+    async handler(args, ctx) {
+      let requestId;
+      try {
+        const input = JSON.parse(args);
+        requestId = input?.requestId;
+        if (typeof input?.online !== "boolean") throw new Error("online must be a boolean");
+        const { manager } = await packageManager();
+        report(ctx, requestId, { status: "ok", updates: await listPackageUpdates(manager, input.online) });
       } catch (error) {
         report(ctx, requestId, { status: "error", message: error instanceof Error ? error.message : String(error) });
       }

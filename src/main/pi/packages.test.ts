@@ -88,16 +88,18 @@ describe("pi package commands", () => {
   const loadRuntime = async () => ({ path, env });
 
   it.each([
-    ["install", "@scope/tool", "npm:@scope/tool"],
-    ["remove", "./Some Package", "./Some Package"],
-  ] as const)("invokes %s with arguments and closes stdin", async (command, value, source) => {
+    ["install", "@scope/tool", ["install", "npm:@scope/tool"]],
+    ["remove", "./Some Package", ["remove", "./Some Package"]],
+    ["update", "pi", ["update", "--extension", "pi", "--no-approve"]],
+    ["update", undefined, ["update", "--extensions", "--no-approve"]],
+  ] as const)("invokes %s %s with arguments and closes stdin", async (command, value, args) => {
     const end = vi.fn();
     execFile.mockImplementationOnce((_path, _args, _options, callback: (error: null) => void) => {
       queueMicrotask(() => callback(null));
       return { stdin: { end } };
     });
     await runPiPackageCommand(loadRuntime, "/agent/settings.json", command, value);
-    expect(execFile).toHaveBeenLastCalledWith(path, [command, source],
+    expect(execFile).toHaveBeenLastCalledWith(path, args,
       expect.objectContaining({ cwd: "/agent", env, timeout: 300_000 }), expect.any(Function));
     expect(end).toHaveBeenCalledOnce();
   });

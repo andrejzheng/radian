@@ -1,9 +1,9 @@
 import { create } from "zustand";
-import type { MarketPackage, PackageListing, Result } from "../../shared/contracts";
+import type { MarketPackage, PackageListing, PackageUpdate, Result } from "../../shared/contracts";
 import { useAgents } from "./agents";
 
 /** What is running for one package, keyed by its settings source (installed) or `npm:<name>` (market). */
-export type PackageAction = "toggling" | "removing" | "installing";
+export type PackageAction = "toggling" | "removing" | "installing" | "updating";
 
 interface Market {
   query: string;
@@ -25,7 +25,18 @@ interface ExtensionsState {
   /** The last failed change, shown until the next one. */
   actionError?: string;
   market: Market;
+  /** User packages with a newer release, by source, from pi's last check. */
+  updates: Record<string, PackageUpdate>;
+  /** When pi last answered a check, in ms since the epoch. */
+  updatesCheckedAt?: number;
   load(): Promise<void>;
+  /**
+   * Asks pi which packages have a newer release, unless it answered within `maxAge` ms. A failed check
+   * keeps what was known, as pi's own startup check does.
+   */
+  checkUpdates(maxAge?: number): Promise<void>;
+  update(source: string): Promise<boolean>;
+  updateAll(): Promise<boolean>;
   setEnabled(source: string, enabled: boolean): Promise<void>;
   remove(source: string): Promise<boolean>;
   install(name: string): Promise<boolean>;
@@ -58,6 +69,8 @@ function message(error: unknown): string {
 /** Ignores answers to a search the user already replaced. */
 let searchId = 0;
 let listId = 0;
+/** Bumped by each update, so a check that started before it cannot bring back what it updated. */
+let updateRuns = 0;
 
 export const useExtensions = create<ExtensionsState>((set, get) => {
   /** Runs one package change, then re-reads what pi now loads. */
@@ -84,6 +97,7 @@ export const useExtensions = create<ExtensionsState>((set, get) => {
   return {
     listLoading: false,
     busy: {},
+    updates: {},
     market: { query: "", items: [], total: 0, next: 0, loading: false, searched: false },
 
     async load() {
@@ -91,12 +105,71 @@ export const useExtensions = create<ExtensionsState>((set, get) => {
       set({ listLoading: true });
       try {
         const listing = await unwrap(window.radian.packages.list());
-        if (id === listId) set({ listing, listError: undefined });
+        // Updates are only for packages still configured, as after a removal.
+        if (id === listId) set((s) => ({
+          listing,
+          listError: undefined,
+          updates: Object.fromEntries(Object.entries(s.updates).filter(([source]) =>
+            listing.packages.some((pkg) => pkg.source === source))),
+        }));
       } catch (error) {
         if (id === listId) set({ listError: message(error) });
       } finally {
         if (id === listId) set({ listLoading: false });
       }
+    },
+
+    async checkUpdates(maxAge = 0) {
+      const { updatesCheckedAt, busy } = get();
+      if (updatesCheckedAt !== undefined && Date.now() - updatesCheckedAt < maxAge) return;
+      if (Object.values(busy).includes("updating")) return;
+      const started = updateRuns;
+      try {
+        const updates = await unwrap(window.radian.packages.updates());
+        if (started !== updateRuns) return;
+        set({ updates: Object.fromEntries(updates.map((u) => [u.source, u])), updatesCheckedAt: Date.now() });
+      } catch {
+        // Offline or npm unavailable: pi stays quiet about updates too.
+      }
+    },
+
+    async update(source) {
+      updateRuns++;
+      const ok = await change(source, "updating", () => unwrap(window.radian.packages.update({ source })));
+      if (ok) set((s) => {
+        const { [source]: _, ...updates } = s.updates;
+        return { updates };
+      });
+      // pi can exit cleanly without changing a package (stale registry data, say); ask again.
+      void get().checkUpdates();
+      return ok;
+    },
+
+    async updateAll() {
+      const sources = Object.keys(get().updates).filter((source) => !get().busy[source]);
+      if (sources.length === 0) return false;
+      updateRuns++;
+      set((s) => ({
+        busy: { ...s.busy, ...Object.fromEntries(sources.map((source) => [source, "updating" as const])) },
+        actionError: undefined,
+      }));
+      let ok = true;
+      try {
+        await unwrap(window.radian.packages.updateAll());
+      } catch (error) {
+        ok = false;
+        set({ actionError: message(error) });
+      }
+      await get().load();
+      set((s) => {
+        const busy = { ...s.busy };
+        for (const source of sources) delete busy[source];
+        return { busy, ...(ok ? { updates: {} } : {}) };
+      });
+      if (ok) void useAgents.getState().loadStartupCatalog();
+      // Some may not have updated, after a failure or a clean exit alike; ask again.
+      void get().checkUpdates();
+      return ok;
     },
 
     async setEnabled(source, enabled) {

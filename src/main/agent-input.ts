@@ -158,6 +158,7 @@ export const packageInput = {
     return { name };
   },
   remove: (input: unknown) => readStrings(input, "source"),
+  update: (input: unknown) => readStrings(input, "source"),
   search(input: unknown): { query: string; from: number } {
     const { query, from } = readObject(input, ["query", "from"]);
     if (typeof query !== "string" || query.length > 200) throw new Error('"query" must be a string of at most 200 characters');

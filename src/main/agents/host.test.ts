@@ -256,6 +256,21 @@ describe("AgentHost", () => {
       ["--mode", "rpc", "--no-session", "-e", bridgePath], { cwd: homedir(), env: { FAKE_PI: "1" } });
   });
 
+  it("checks package updates in a query process that starts offline, so it installs nothing", async () => {
+    const { env, start } = setup();
+    await expect(host.packageUpdates()).resolves.toStrictEqual([
+      { source: "npm:example", latest: "2.0.0" }, { source: "git:github.com/me/kit" },
+    ]);
+    expect(start).toHaveBeenCalledExactlyOnceWith(process.execPath,
+      ["--mode", "rpc", "--no-session", "--no-extensions", "-e", bridgePath], { cwd: homedir(), env: { ...env, PI_OFFLINE: "1" } });
+    expect(children[0].exitCode).toBe(0);
+  });
+
+  it("rejects an invalid package update list", async () => {
+    setup({ flags: ["--invalid-packages"] });
+    await expect(host.packageUpdates()).rejects.toThrow("invalid package list");
+  });
+
   it.each([
     ["--bridge-template", "pi did not load the Radian bridge"],
     ["--invalid-packages", "invalid package list"],
@@ -1112,6 +1127,19 @@ describe("AgentHost", () => {
     expect(start).toHaveBeenNthCalledWith(2, process.execPath,
       ["--mode", "rpc", "-e", bridgePath, "--session", summary.file], { cwd, env });
     await expect(host.open(summary.file)).resolves.toMatchObject({ agentId });
+  });
+
+  it("moves a running session to an updated pi once it settles, without a settings notice", async () => {
+    const { events, start } = setup();
+    const { agentId } = await host.open(summary.file);
+    await host.prompt(agentId, "hold");
+    host.reloadForUpdate();
+    expect((await host.stats(agentId)).context).not.toHaveProperty("autoCompactPending");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(start).toHaveBeenCalledOnce();
+    await host.abort(agentId);
+    await vi.waitFor(() => expect(events()).toContainEqual(expect.objectContaining({ type: "host_reloaded", reason: "settings" })));
+    expect(start).toHaveBeenCalledTimes(2);
   });
 
   it("does not reload for settings while another writer is partway through a record", async () => {
