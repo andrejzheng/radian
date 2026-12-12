@@ -362,6 +362,13 @@ export interface PackageListing {
   installFailures: { source: string; message: string }[];
 }
 
+/** A user package with a newer release, by pi's own check (npm and git sources; local and pinned ones never). */
+export interface PackageUpdate {
+  source: string;
+  /** The npm version an update installs, when pi can say; git packages have none. */
+  latest?: string;
+}
+
 /** A package in the pi package gallery (npm packages with the `pi-package` keyword). */
 export interface MarketPackage {
   /** npm package name; installs as `npm:<name>`. */
@@ -469,6 +476,9 @@ export const IPC = {
   packagesSetEnabled: "packages:set-enabled",
   packagesInstall: "packages:install",
   packagesRemove: "packages:remove",
+  packagesUpdates: "packages:updates",
+  packagesUpdate: "packages:update",
+  packagesUpdateAll: "packages:update-all",
   marketSearch: "market:search",
   terminalsCreate: "terminals:create",
   terminalsWrite: "terminals:write",
@@ -624,6 +634,12 @@ export interface RadianApi {
     install(input: { name: string }): Promise<Result<null>>;
     /** `pi remove <source>`; only sources in the current listing. */
     remove(input: { source: string }): Promise<Result<null>>;
+    /** Asks pi which user packages have a newer release (network; pi's own startup check). */
+    updates(): Promise<Result<PackageUpdate[]>>;
+    /** `pi update --extension <source>`; only sources in the current listing. */
+    update(input: { source: string }): Promise<Result<null>>;
+    /** `pi update --extensions`: every user package. */
+    updateAll(): Promise<Result<null>>;
   };
   market: {
     /** Searches npm for `pi-package` packages; `from` is the offset in results. */

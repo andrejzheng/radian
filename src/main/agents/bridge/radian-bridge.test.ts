@@ -23,8 +23,8 @@ function setup() {
   const commands = new Map(registerCommand.mock.calls);
   return { registerCommand, name, command, navigateTree, setStatus,
     run: (args: string) => command.handler(args, { navigateTree, ui: { setStatus } }),
-    runCommand: (name: string, modelRegistry?: object) =>
-      commands.get(name)!.handler("test-request", { modelRegistry, ui: { setStatus } }),
+    runCommand: (name: string, modelRegistry?: object, args = "test-request") =>
+      commands.get(name)!.handler(args, { modelRegistry, ui: { setStatus } }),
   };
 }
 
@@ -32,7 +32,7 @@ describe("Radian pi bridge", () => {
   it("registers the internal command and passes the decoded arguments to pi", async () => {
     const { registerCommand, name, command, navigateTree, setStatus, run } = setup();
     expect(registerCommand.mock.calls.map(([name]) => name)).toEqual([
-      "radian-navigate", "radian-providers", "radian-packages", "radian-refresh-models",
+      "radian-navigate", "radian-providers", "radian-packages", "radian-package-updates", "radian-refresh-models",
     ]);
     expect(name).toBe("radian-navigate");
     expect(command.description).toMatch(/Radian internal use/);
@@ -237,5 +237,65 @@ describe("Radian package bridge", () => {
       ["radian-bridge", JSON.stringify({ requestId: "test-request", status: "error", message: unavailable })],
       ["radian-bridge", undefined],
     ]);
+  });
+
+  it("lists user package updates by pi's own check, naming npm versions when pi can", async () => {
+    const parseSource = vi.fn((source: string) => source === "npm:pinned-range@^2"
+      ? { name: "pinned-range", spec: "pinned-range@^2", version: "^2", range: "^2" }
+      : { name: source.slice(4) });
+    const getLatestNpmVersion = vi.fn(async (spec: string) => {
+      if (spec === "broken") throw new Error("npm view failed");
+      return spec === "pinned-range@^2" ? "2.4.0" : "1.3.0";
+    });
+    let offlineDuringCheck: string | undefined = "unset";
+    const checkForAvailableUpdates = vi.fn(async () => {
+      offlineDuringCheck = process.env.PI_OFFLINE;
+      return [
+      { source: "npm:tools", displayName: "tools", type: "npm", scope: "user" },
+      { source: "npm:pinned-range@^2", displayName: "pinned-range", type: "npm", scope: "user" },
+      { source: "npm:broken", displayName: "broken", type: "npm", scope: "user" },
+      { source: "git:github.com/me/kit", displayName: "github.com/me/kit", type: "git", scope: "user" },
+      { source: "npm:project-only", displayName: "project-only", type: "npm", scope: "project" },
+    ];
+    });
+    vi.doMock(moduleName, () => ({
+      getAgentDir: () => "/agent",
+      SettingsManager: { create: () => ({ getGlobalSettings: () => ({}) }) },
+      DefaultPackageManager: vi.fn(function () { return { checkForAvailableUpdates, parseSource, getLatestNpmVersion }; }),
+    }));
+    const { runCommand, setStatus } = setup();
+    // The query pi starts offline so it installs nothing; only the check goes online.
+    process.env.PI_OFFLINE = "1";
+    try {
+      await runCommand("radian-package-updates", undefined, JSON.stringify({ requestId: "test-request", online: true }));
+      expect(offlineDuringCheck).toBeUndefined();
+      expect(process.env.PI_OFFLINE).toBe("1");
+      await runCommand("radian-package-updates", undefined, JSON.stringify({ requestId: "offline", online: false }));
+      expect(offlineDuringCheck).toBe("1");
+    } finally {
+      delete process.env.PI_OFFLINE;
+    }
+    expect(getLatestNpmVersion).toHaveBeenCalledWith("pinned-range@^2", "^2");
+    expect(JSON.parse(setStatus.mock.calls[0][1]!)).toStrictEqual({
+      requestId: "test-request", status: "ok",
+      updates: [
+        { source: "npm:tools", latest: "1.3.0" },
+        { source: "npm:pinned-range@^2", latest: "2.4.0" },
+        { source: "npm:broken" },
+        { source: "git:github.com/me/kit" },
+      ],
+    });
+  });
+
+  it("reports a pi without the update check as unavailable", async () => {
+    vi.doMock(moduleName, () => ({
+      getAgentDir: () => "/agent",
+      SettingsManager: { create: () => ({ getGlobalSettings: () => ({}) }) },
+      DefaultPackageManager: class {},
+    }));
+    const { runCommand, setStatus } = setup();
+    await runCommand("radian-package-updates", undefined, JSON.stringify({ requestId: "test-request", online: true }));
+    expect(setStatus.mock.calls[0]).toEqual(
+      ["radian-bridge", JSON.stringify({ requestId: "test-request", status: "error", message: unavailable })]);
   });
 });

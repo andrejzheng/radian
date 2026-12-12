@@ -17,6 +17,9 @@ const api: RadianApi = {
     setEnabled: (input) => ipcRenderer.invoke(IPC.packagesSetEnabled, input),
     install: (input) => ipcRenderer.invoke(IPC.packagesInstall, input),
     remove: (input) => ipcRenderer.invoke(IPC.packagesRemove, input),
+    updates: () => ipcRenderer.invoke(IPC.packagesUpdates),
+    update: (input) => ipcRenderer.invoke(IPC.packagesUpdate, input),
+    updateAll: () => ipcRenderer.invoke(IPC.packagesUpdateAll),
   },
   market: {
     search: (input) => ipcRenderer.invoke(IPC.marketSearch, input),

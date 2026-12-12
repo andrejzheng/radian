@@ -268,6 +268,17 @@ function prompt(command) {
     }, response(command, { disposition: "handled" }));
     return;
   }
+  if (commandName === "/radian-package-updates" && commands.has("radian-package-updates")) {
+    const { requestId, online } = JSON.parse(command.message.slice(commandName.length).trim());
+    const updates = args.includes("--invalid-packages")
+      ? [{ source: "npm:example", latest: 2 }]
+      : [{ source: "npm:example", latest: "2.0.0", scope: "omit" }, ...(online ? [{ source: "git:github.com/me/kit" }] : [])];
+    write({
+      type: "extension_ui_request", id: randomUUID(), method: "setStatus", statusKey: "radian-bridge",
+      statusText: JSON.stringify({ requestId, status: "ok", updates }),
+    }, response(command, { disposition: "handled" }));
+    return;
+  }
   if (["/radian-providers", "/radian-refresh-models"].includes(commandName)) {
     const bridge = commands.get(commandName.slice(1));
     if (bridge) {

@@ -183,29 +183,54 @@ function SectionTitle({ children, aside }: { children: ReactNode; aside?: ReactN
 
 /* ---------- Installed ---------- */
 
+/** Opening the page asks pi again unless it answered this recently. */
+const UPDATE_CHECK_MAX_AGE_MS = 5 * 60_000;
+
 function InstalledTab({ onBrowse }: { onBrowse: () => void }) {
-  const { listing, listLoading, listError, load } = useExtensions();
+  const { listing, listLoading, listError, load, updates, busy, checkUpdates, updateAll } = useExtensions();
   const home = useSessions((s) => s.home);
+  useEffect(() => {
+    void checkUpdates(UPDATE_CHECK_MAX_AGE_MS);
+  }, [checkUpdates]);
   if (!listing) {
     if (listError) return <LoadError text={listError} onRetry={() => void load()} />;
     return <Loading label="Asking pi for installed packages…" />;
   }
   const failed = new Map(listing.installFailures.map((f) => [f.source, f.message]));
+  const updatable = listing.packages.filter((pkg) => updates[pkg.source]);
+  const updatingAll = updatable.length > 1 && updatable.every((pkg) => busy[pkg.source] === "updating");
   return (
     <>
       <section className="flex flex-col gap-2">
         <SectionTitle
           aside={
-            <Button
-              variant="ghost"
-              size="xs"
-              disabled={listLoading}
-              onClick={() => void load()}
-              className="text-muted-foreground"
-            >
-              <IconRefresh className={cn(listLoading && "animate-spin")} />
-              Refresh
-            </Button>
+            <div className="flex items-center gap-1">
+              {updatable.length > 1 && (
+                <Button
+                  variant="outline"
+                  size="xs"
+                  disabled={updatable.some((pkg) => busy[pkg.source])}
+                  onClick={() => void updateAll()}
+                >
+                  {updatingAll && <IconLoader2 className="animate-spin" />}
+                  {updatingAll ? "Updating…" : `Update all (${updatable.length})`}
+                </Button>
+              )}
+              <Button
+                variant="ghost"
+                size="xs"
+                disabled={listLoading}
+                title="List packages again and check for updates"
+                onClick={() => {
+                  void load();
+                  void checkUpdates();
+                }}
+                className="text-muted-foreground"
+              >
+                <IconRefresh className={cn(listLoading && "animate-spin")} />
+                Refresh
+              </Button>
+            </div>
           }
         >
           Packages
@@ -266,6 +291,8 @@ function EmptyPackages({ onBrowse }: { onBrowse: () => void }) {
 function InstalledRow({ pkg, failure }: { pkg: InstalledPackage; failure?: string }) {
   const busy = useExtensions((s) => s.busy[pkg.source]);
   const setEnabled = useExtensions((s) => s.setEnabled);
+  const available = useExtensions((s) => s.updates[pkg.source]);
+  const update = useExtensions((s) => s.update);
   const [expanded, setExpanded] = useState(false);
   const [confirmingRemove, setConfirmingRemove] = useState(false);
   const title = packageTitle(pkg);
@@ -291,6 +318,11 @@ function InstalledRow({ pkg, failure }: { pkg: InstalledPackage; failure?: strin
               {title}
             </span>
             {pkg.version && <span className="shrink-0 text-[11.5px] text-muted-foreground tabular-nums">v{pkg.version}</span>}
+            {available && (
+              <span className="shrink-0 text-[11.5px] text-primary tabular-nums">
+                {available.latest ? `→ v${available.latest}` : "Update available"}
+              </span>
+            )}
             {pkg.partial && (
               <span
                 className="shrink-0 rounded bg-muted px-1.5 py-px text-[10.5px] text-muted-foreground"
@@ -311,12 +343,24 @@ function InstalledRow({ pkg, failure }: { pkg: InstalledPackage; failure?: strin
           )}
         </div>
         <div className="flex shrink-0 items-center gap-1.5 pt-0.5">
-          {busy === "removing" ? (
+          {busy === "removing" || busy === "updating" ? (
             <span className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
-              <IconLoader2 className="size-3.5 animate-spin" /> Removing…
+              <IconLoader2 className="size-3.5 animate-spin" /> {busy === "removing" ? "Removing…" : "Updating…"}
             </span>
           ) : (
             <>
+              {available && (
+                <Button
+                  variant="outline"
+                  size="xs"
+                  className="mr-1.5"
+                  disabled={!!busy}
+                  title={available.latest ? `pi update --extension ${pkg.source} (v${available.latest})` : `pi update --extension ${pkg.source}`}
+                  onClick={() => void update(pkg.source)}
+                >
+                  Update
+                </Button>
+              )}
               {busy === "toggling" && <IconLoader2 className="size-3.5 animate-spin text-muted-foreground" />}
               <Switch
                 checked={pkg.enabled}

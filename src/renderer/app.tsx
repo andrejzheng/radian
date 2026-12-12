@@ -7,6 +7,7 @@ import { ExtensionsPage } from "./components/extensions/extensions-page";
 import { useLayout } from "./stores/layout";
 import { usePi } from "./stores/pi";
 import { useAgents } from "./stores/agents";
+import { useExtensions } from "./stores/extensions";
 import { useSessions } from "./stores/sessions";
 import { useTerminals } from "./stores/terminals";
 
@@ -16,9 +17,14 @@ export function App() {
   const { sidebar, side, sideExpanded, view } = useLayout();
   const check = usePi((s) => s.check);
   useEffect(() => {
-    // check() also looks for a newer pi; long-running windows look again every few hours.
+    // check() also looks for a newer pi; long-running windows look again every few hours. pi's
+    // terminal app checks its packages at startup too.
     void check();
-    const timer = setInterval(() => void usePi.getState().checkNewer(), PI_UPDATE_CHECK_MS);
+    void useExtensions.getState().checkUpdates();
+    const timer = setInterval(() => {
+      void usePi.getState().checkNewer();
+      void useExtensions.getState().checkUpdates();
+    }, PI_UPDATE_CHECK_MS);
     return () => clearInterval(timer);
   }, [check]);
   useEffect(() => {

@@ -12,6 +12,7 @@ import type {
   LoginProvider,
   ModelChoices,
   PackageListing,
+  PackageUpdate,
   PackageResource,
   SessionSummary,
   PromptImage,
@@ -39,6 +40,9 @@ const IDLE_TIMEOUT_MS = 10 * 60_000;
 const NAVIGATE_COMMAND = "radian-navigate";
 const PROVIDERS_COMMAND = "radian-providers";
 const PACKAGES_COMMAND = "radian-packages";
+const PACKAGE_UPDATES_COMMAND = "radian-package-updates";
+/** pi checks each package with npm or git over the network, a few at a time. */
+const PACKAGE_UPDATES_TIMEOUT_MS = 120_000;
 const REFRESH_MODELS_COMMAND = "radian-refresh-models";
 const BRIDGE_STATUS_KEY = "radian-bridge";
 
@@ -164,6 +168,16 @@ function publicPackageListing(input: unknown): PackageListing {
   };
 }
 
+function publicPackageUpdates(input: unknown): PackageUpdate[] {
+  if (!Array.isArray(input)) throw new Error(INVALID_PACKAGE_LIST);
+  return input.map((item: unknown) => {
+    const { source, latest } = packageRecord(item);
+    if (typeof source !== "string" || !source.trim() || (latest !== undefined && typeof latest !== "string"))
+      throw new Error(INVALID_PACKAGE_LIST);
+    return { source, ...(latest !== undefined ? { latest } : {}) };
+  });
+}
+
 async function listModels(rpc: RpcClient): Promise<PiModel[]> {
   const { models } = await rpc.request<{ models: PiModel[] }>("get_available_models");
   return models;
@@ -178,7 +192,7 @@ interface RpcCommand {
 }
 
 /** Commands the Radian bridge registers for its own use; never offered to the user. */
-const BRIDGE_COMMANDS = new Set([NAVIGATE_COMMAND, PROVIDERS_COMMAND, PACKAGES_COMMAND, REFRESH_MODELS_COMMAND]);
+const BRIDGE_COMMANDS = new Set([NAVIGATE_COMMAND, PROVIDERS_COMMAND, PACKAGES_COMMAND, PACKAGE_UPDATES_COMMAND, REFRESH_MODELS_COMMAND]);
 
 async function listCommands(rpc: RpcClient): Promise<RpcCommand[]> {
   const { commands } = await rpc.request<{ commands: (Omit<RpcCommand, "scope"> & { sourceInfo?: { scope?: string } })[] }>("get_commands");
@@ -507,13 +521,18 @@ export class AgentHost {
       name === command && source === "extension" && sourceInfo?.path === this.options.bridgePath);
   }
 
-  private async runBridge(rpc: RpcClient, command: string, input?: Record<string, unknown>): Promise<Record<string, unknown>> {
+  private async runBridge(
+    rpc: RpcClient,
+    command: string,
+    input?: Record<string, unknown>,
+    timeoutMs: number | false = command === NAVIGATE_COMMAND ? false : 30_000,
+  ): Promise<Record<string, unknown>> {
     const requestId = randomUUID();
     const pending: { rpc: RpcClient; result?: Record<string, unknown> } = { rpc };
     this.bridgeReplies.set(requestId, pending);
     try {
       const args = input ? JSON.stringify({ ...input, requestId }) : requestId;
-      await rpc.request("prompt", { message: `/${command} ${args}` }, { timeoutMs: command === NAVIGATE_COMMAND ? false : 30_000 });
+      await rpc.request("prompt", { message: `/${command} ${args}` }, { timeoutMs });
       const { result } = pending;
       if (result?.status === "ok" || result?.status === "cancelled") return result;
       if (result?.status === "error" && typeof result.message === "string") throw new Error(result.message);
@@ -558,7 +577,21 @@ export class AgentHost {
         throw new Error("Listing packages is unavailable because pi did not load the Radian bridge.");
       const { listing } = await this.runBridge(rpc, PACKAGES_COMMAND);
       return publicPackageListing(listing);
-    }, { packageListing: true });
+    }, { extensions: false, offline: true });
+  }
+
+  /** User packages with a newer release, by pi's own check. Like the listing, it never installs. */
+  async packageUpdates(): Promise<PackageUpdate[]> {
+    this.requireAvailable();
+    return this.withQueryProcess(async (rpc) => {
+      if (!await this.hasBridge(rpc, PACKAGE_UPDATES_COMMAND).catch(() => false))
+        throw new Error("Checking for package updates is unavailable because pi did not load the Radian bridge.");
+      // Started offline so pi installs no missing package; the check goes online unless the user is offline.
+      const { env } = await this.options.loadRuntime();
+      const online = !["1", "true", "yes"].includes(env.PI_OFFLINE?.toLowerCase() ?? "");
+      const { updates } = await this.runBridge(rpc, PACKAGE_UPDATES_COMMAND, { online }, PACKAGE_UPDATES_TIMEOUT_MS);
+      return publicPackageUpdates(updates);
+    }, { extensions: false, offline: true });
   }
 
   /**
@@ -594,16 +627,17 @@ export class AgentHost {
   /** Runs a query on a pi started without a session for it, then closes that pi. */
   private async withQueryProcess<T>(
     query: (rpc: RpcClient) => Promise<T>,
-    { packageListing = false }: { packageListing?: boolean } = {},
+    /** Package queries load no other extension; `offline` also keeps pi from installing missing packages. */
+    { extensions = true, offline = false }: { extensions?: boolean; offline?: boolean } = {},
   ): Promise<T> {
     const { path, env } = await this.options.loadRuntime();
     this.requireAvailable();
     const args = ["--mode", "rpc", "--no-session"];
-    if (packageListing) args.push("--no-extensions");
+    if (!extensions) args.push("--no-extensions");
     args.push("-e", this.options.bridgePath);
     // RPC startup calls resourceLoader.reload(), which can install missing packages before the bridge runs.
     const child = this.options.spawn(path, args, {
-      cwd: homedir(), env: packageListing ? { ...env, PI_OFFLINE: "1" } : env,
+      cwd: homedir(), env: offline ? { ...env, PI_OFFLINE: "1" } : env,
     });
     const rpc = new RpcClient(child, {
       onEvent: () => {},
