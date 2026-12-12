@@ -631,10 +631,19 @@ export class AgentHost {
   }
 
   reloadForSettings(): void {
+    this.restartWhenIdle(true);
+  }
+
+  /** After pi itself was updated: each session moves to the new pi between turns. */
+  reloadForUpdate(): void {
+    this.restartWhenIdle(false);
+  }
+
+  private restartWhenIdle(settingsChanged: boolean): void {
     for (const agent of this.agents.values()) {
       if (!agent.sessionFile || agent.status === "exited" || agent.closing) continue;
       agent.reloadPending ??= { reason: "settings" };
-      agent.piSettingsStale = true;
+      if (settingsChanged) agent.piSettingsStale = true;
       this.handlePendingWork(agent);
     }
   }

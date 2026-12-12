@@ -5,6 +5,8 @@ const api: RadianApi = {
   platform: process.platform,
   pi: {
     status: () => ipcRenderer.invoke(IPC.piStatus),
+    newerVersion: () => ipcRenderer.invoke(IPC.piNewerVersion),
+    update: () => ipcRenderer.invoke(IPC.piUpdate),
   },
   settings: {
     autoCompact: () => ipcRenderer.invoke(IPC.settingsAutoCompact),

@@ -1114,6 +1114,19 @@ describe("AgentHost", () => {
     await expect(host.open(summary.file)).resolves.toMatchObject({ agentId });
   });
 
+  it("moves a running session to an updated pi once it settles, without a settings notice", async () => {
+    const { events, start } = setup();
+    const { agentId } = await host.open(summary.file);
+    await host.prompt(agentId, "hold");
+    host.reloadForUpdate();
+    expect((await host.stats(agentId)).context).not.toHaveProperty("autoCompactPending");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(start).toHaveBeenCalledOnce();
+    await host.abort(agentId);
+    await vi.waitFor(() => expect(events()).toContainEqual(expect.objectContaining({ type: "host_reloaded", reason: "settings" })));
+    expect(start).toHaveBeenCalledTimes(2);
+  });
+
   it("does not reload for settings while another writer is partway through a record", async () => {
     const { events, start } = setup();
     await host.open(summary.file);

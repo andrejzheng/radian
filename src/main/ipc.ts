@@ -1,8 +1,8 @@
 import { dialog, ipcMain, net, type BrowserWindow } from "electron";
 import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, relative, resolve } from "node:path";
-import { IPC, type InstalledPackage, type Result, type SessionList, type StartupDefaults } from "../shared/contracts";
+import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { IPC, type InstalledPackage, type PiStatus, type Result, type SessionList, type StartupDefaults } from "../shared/contracts";
 import { agentInput, gitInput, packageInput } from "./agent-input";
 import type { AgentHost } from "./agents/host";
 import { isManagedWorktree, type Worktrees } from "./git/worktrees";
@@ -12,6 +12,7 @@ import { parseAutoCompactSetting } from "./pi/compaction";
 import { findFd, suggestFiles } from "./pi/files";
 import { locatePi } from "./pi/locator";
 import { runPiPackageCommand, searchMarket, setPackageEnabled } from "./pi/packages";
+import { newerPiVersion, updatePi } from "./pi/update";
 import { userEnvironment } from "./platform/user-env";
 import { createScratchDirectory } from "./scratch";
 import type { AutoCompactSettings } from "./settings";
@@ -66,6 +67,28 @@ export function registerIpcHandlers(
   }
 
   handle(IPC.piStatus, locatePi);
+  handle(IPC.piNewerVersion, async (input) => {
+    agentInput.none(input);
+    const [status, env] = await Promise.all([locatePi(), userEnvironment()]);
+    return { status, newer: status.state === "ready" ? await newerPiVersion(status.version, env, net.fetch) : null };
+  });
+  let piUpdate: Promise<PiStatus> | undefined;
+  handle(IPC.piUpdate, (input) => {
+    agentInput.none(input);
+    piUpdate ??= (async () => {
+      const before = await locatePi();
+      // pi's agent directory: no project of the user's for pi to look at.
+      await updatePi(loadPiRuntime, dirname(await piSettingsFile()));
+      const after = await locatePi();
+      // A restart closes the old pi first, so only move sessions to a pi that is usable and new.
+      if (after.state === "ready" && !(before.state === "ready" && before.version === after.version))
+        agents.reloadForUpdate();
+      return after;
+    })().finally(() => {
+      piUpdate = undefined;
+    });
+    return piUpdate;
+  });
   handle(IPC.settingsAutoCompact, async (input) => {
     agentInput.none(input);
     return settings.get();

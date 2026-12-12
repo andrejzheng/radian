@@ -427,6 +427,8 @@ export interface AgentEventBatch {
 
 export const IPC = {
   piStatus: "pi:status",
+  piNewerVersion: "pi:newer-version",
+  piUpdate: "pi:update",
   sessionsList: "sessions:list",
   sessionsRename: "sessions:rename",
   sessionsDelete: "sessions:delete",
@@ -482,6 +484,16 @@ export interface RadianApi {
   platform: string;
   pi: {
     status(): Promise<Result<PiStatus>>;
+    /**
+     * pi's status now, and the latest pi release when it is newer than that pi, else null (as pi's own
+     * check).
+     */
+    newerVersion(): Promise<Result<{ status: PiStatus; newer: string | null }>>;
+    /**
+     * Runs `pi update --self`; when a newer pi is then found, open sessions restart on it between turns.
+     * Resolves to pi's status afterwards; a failure carries pi's explanation.
+     */
+    update(): Promise<Result<PiStatus>>;
   };
   /**
    * Signing in runs pi's own `pi auth login <provider>` in a terminal Radian shows: pi has no login over

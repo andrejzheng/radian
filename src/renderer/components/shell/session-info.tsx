@@ -1,4 +1,4 @@
-import { IconChevronDown, IconChevronRight, IconClock, IconFolder, IconGitBranch, IconListDetails, IconLoader2, IconTerminal2 } from "@tabler/icons-react";
+import { IconCheck, IconChevronDown, IconChevronRight, IconClock, IconFolder, IconGitBranch, IconListDetails, IconLoader2, IconTerminal2 } from "@tabler/icons-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { WORKTREE_DIR, type AutoCompactSetting, type SessionStats } from "../../../shared/contracts";
 import { autoCompactLabel, contextLevel, parseAutoCompactInput, sameAutoCompact } from "@/agents/context-level";
@@ -18,6 +18,7 @@ import { cn } from "@/utils/cn";
 import { displayPath, isScratch, projectLabel, useSessions } from "@/stores/sessions";
 import { useSettings } from "@/stores/settings";
 import { useActiveAgent, useAgents } from "@/stores/agents";
+import { Command } from "@/components/shell/pi-status";
 import { usePi } from "@/stores/pi";
 import { useLayout } from "@/stores/layout";
 
@@ -42,6 +43,77 @@ function PiRow() {
         {s.path}
       </div>
     </div>
+  );
+}
+
+const UPDATED_NOTICE_MS = 8_000;
+
+/** Under the pi row: a newer release, the update in progress, or how it went. */
+function PiUpdateStatus() {
+  const { newer, update } = usePi();
+  const [details, setDetails] = useState(false);
+  useEffect(() => {
+    if (update.phase !== "updated") return;
+    const timer = setTimeout(() => usePi.setState({ update: { phase: "idle" } }), UPDATED_NOTICE_MS);
+    return () => clearTimeout(timer);
+  }, [update]);
+  switch (update.phase) {
+    case "updating":
+      return <p className="pb-1 text-[12px] text-muted-foreground">Updating to pi {newer}…</p>;
+    case "updated":
+      return (
+        <p className="pb-1 flex items-start gap-1 text-[12px] text-muted-foreground">
+          <IconCheck className="mt-0.5 size-3.5 shrink-0" />
+          Updated. Open sessions switch to it between turns.
+        </p>
+      );
+    case "failed":
+      return (
+        <div className="pb-1 flex flex-col gap-1.5 text-[12px]">
+          <button
+            type="button"
+            aria-expanded={details}
+            onClick={() => setDetails(!details)}
+            className="flex items-center gap-0.5 self-start rounded text-destructive outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/50"
+          >
+            Update failed
+            <IconChevronRight className={cn("size-3.5 transition-transform", details && "rotate-90")} />
+          </button>
+          {details && (
+            <>
+              <pre className="max-h-40 overflow-auto rounded-md bg-muted p-2 font-mono text-[11px] whitespace-pre-wrap text-muted-foreground">
+                {update.message}
+              </pre>
+              <p className="text-muted-foreground">Or run it in a terminal:</p>
+              <Command text="pi update --self" />
+            </>
+          )}
+        </div>
+      );
+    case "idle":
+      return newer ? <p className="pb-1 text-[12px] text-muted-foreground">pi {newer} is available</p> : null;
+  }
+}
+
+/** Beside the pi row while there is something to update to. */
+function PiUpdateButton() {
+  const { newer, update, runUpdate } = usePi();
+  // npm replaces pi in place, under a turn that may still load parts of it.
+  const running = useAgents((s) => Object.values(s.agents).some((agent) => agent.status === "running"));
+  if (!newer || update.phase === "updated") return null;
+  const updating = update.phase === "updating";
+  return (
+    <Button
+      variant="outline"
+      size="xs"
+      className="self-start"
+      disabled={updating || running}
+      title={running && !updating ? "Available when pi finishes" : `Update pi to ${newer} (pi update --self)`}
+      onClick={() => void runUpdate()}
+    >
+      {updating && <IconLoader2 className="animate-spin" />}
+      {updating ? "Updating…" : update.phase === "failed" ? "Retry" : "Update"}
+    </Button>
   );
 }
 
@@ -408,9 +480,13 @@ function Environment() {
   const { cwd, worktree, created, home, scratch } = useSessionPlace();
   return (
     <Section title="Environment">
-      <Row icon={<IconTerminal2 />}>
+      <Row icon={<IconTerminal2 />} aside={<PiUpdateButton />}>
         <PiRow />
       </Row>
+      {/* Below the row, under its text, so pi's explanation gets the full width. */}
+      <div className="pl-[26px] empty:hidden">
+        <PiUpdateStatus />
+      </div>
       {cwd && (
         <Row icon={<IconFolder />} title={cwd}>
           {scratch ? (

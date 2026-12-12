@@ -10,11 +10,16 @@ import { useAgents } from "./stores/agents";
 import { useSessions } from "./stores/sessions";
 import { useTerminals } from "./stores/terminals";
 
+const PI_UPDATE_CHECK_MS = 6 * 60 * 60_000;
+
 export function App() {
   const { sidebar, side, sideExpanded, view } = useLayout();
   const check = usePi((s) => s.check);
   useEffect(() => {
+    // check() also looks for a newer pi; long-running windows look again every few hours.
     void check();
+    const timer = setInterval(() => void usePi.getState().checkNewer(), PI_UPDATE_CHECK_MS);
+    return () => clearInterval(timer);
   }, [check]);
   useEffect(() => {
     const { load, receive } = useSessions.getState();

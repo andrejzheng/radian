@@ -5,7 +5,7 @@ import { usePi } from "@/stores/pi";
 
 const INSTALL = "npm install -g @earendil-works/pi-coding-agent";
 
-function Command({ text }: { text: string }) {
+export function Command({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <div className="flex items-center gap-2 rounded-lg border border-border bg-muted px-3 py-2 font-mono text-[12.5px]">

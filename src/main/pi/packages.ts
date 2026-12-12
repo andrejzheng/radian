@@ -59,9 +59,19 @@ export async function runPiPackageCommand(
   if (command === "remove" && value.startsWith("-")) throw new Error("Package source cannot start with a dash.");
   const { path, env } = await loadRuntime();
   const source = command === "install" ? `npm:${value}` : value;
-  await new Promise<void>((resolve, reject) => {
-    const child = execFile(path, [command, source], {
-      cwd: dirname(settingsFile), env, timeout: PACKAGE_COMMAND_TIMEOUT_MS, maxBuffer: 10 * 1024 * 1024,
+  await execPi(path, [command, source], { cwd: dirname(settingsFile), env }, `pi ${command}`);
+}
+
+/** Runs one pi command to completion; a failure carries the end of pi's output, which explains it. */
+export function execPi(
+  path: string,
+  args: string[],
+  { cwd, env, timeout = PACKAGE_COMMAND_TIMEOUT_MS }: { cwd: string; env: NodeJS.ProcessEnv; timeout?: number },
+  label: string,
+): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const child = execFile(path, args, {
+      cwd, env, timeout, maxBuffer: 10 * 1024 * 1024,
     }, (error, stdout, stderr) => {
       if (!error) {
         resolve();
@@ -69,7 +79,7 @@ export async function runPiPackageCommand(
       }
       const output = [stdout, stderr].filter(Boolean).join("\n").trimEnd().slice(-2_000);
       const detail = error.code ?? (error.killed && error.signal === "SIGTERM" ? "timed out" : error.signal);
-      reject(new Error(`pi ${command} failed${detail == null ? "" : ` (${detail})`}.${output ? `\n${output}` : ""}`));
+      reject(new Error(`${label} failed${detail == null ? "" : ` (${detail})`}.${output ? `\n${output}` : ""}`));
     });
     child.stdin?.end();
   });
