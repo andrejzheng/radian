@@ -1,7 +1,7 @@
 {
   "name": "radian",
   "productName": "Radian",
-  "version": "0.1.0-beta",
+  "version": "0.2.0-beta",
   "description": "Desktop app for the pi coding agent.",
   "license": "MIT",
   "repository": "github:andrejzheng/radian",

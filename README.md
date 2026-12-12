@@ -17,7 +17,7 @@
 Radian 不内置 agent，而是调用你自己安装的 `pi`，通过 `pi --mode rpc` 与它通信。会话直接读写 pi 在磁盘上的 JSONL 文件，所以和 pi TUI 共用同一套会话、配置、扩展和凭据：在终端里开的会话，打开 Radian 就能接着聊，反过来也一样。
 
 > [!NOTE]
-> 测试版（0.1.0-beta），目前只有 Apple Silicon Mac 的安装包。
+> 测试版（0.2.0-beta），目前只有 Apple Silicon Mac 的安装包。
 
 ## 功能
 
