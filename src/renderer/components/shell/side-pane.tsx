@@ -13,6 +13,7 @@ import { useActiveAgent } from "@/stores/agents";
 import { MIN_SIDE_WIDTH, useLayout } from "@/stores/layout";
 import { terminalScope, useTerminals } from "@/stores/terminals";
 import { cn } from "@/utils/cn";
+import { SideLauncher } from "./side-launcher";
 import { useLeadOwner, WindowLead } from "./window-lead";
 
 /** The sidebar's width, and the room the conversation always keeps beside the pane. */
@@ -108,7 +109,7 @@ function TerminalTabs({ scope, cwd }: { scope: string; cwd: string }) {
 
 /**
  * The right-hand pane, after Claude Code's: a strip of tool tabs (terminals, for now) over the
- * selected tool. It stays mounted while closed so shells keep running and keep their output.
+ * selected tool, or the tools it can open while it has none. It stays mounted while closed so shells keep running and keep their output.
  */
 export function SidePane({ visible }: { visible: boolean }) {
   const { side, sideExpanded, sideWidth, sidebar, toggleSide, toggleSideExpanded } = useLayout();
@@ -117,6 +118,7 @@ export function SidePane({ visible }: { visible: boolean }) {
   const shown = visible && side;
   const expanded = shown && sideExpanded;
   const lead = useLeadOwner() === "side" && shown;
+  const empty = useTerminals((s) => !current || !s.tabs[current.scope]?.length);
   return (
     <aside
       className={cn(
@@ -156,7 +158,10 @@ export function SidePane({ visible }: { visible: boolean }) {
           <IconLayoutSidebarRight />
         </Button>
       </div>
-      <TerminalView current={current} shown={shown} />
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <TerminalView current={current} shown={shown} />
+        {empty && <SideLauncher current={current} shown={shown} />}
+      </div>
     </aside>
   );
 }

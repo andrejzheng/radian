@@ -3,7 +3,7 @@ import { Composer } from "@/components/conversation/composer";
 import { FolderShortcuts } from "@/components/conversation/folder-picker";
 import { SessionTree } from "@/components/conversation/session-tree";
 import { NoticeLine, Transcript } from "@/components/conversation/transcript";
-import { toggleTerminal, useTerminalShortcut } from "@/components/terminal/terminal-panel";
+import { useTerminalShortcut } from "@/components/terminal/terminal-panel";
 import { useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { NEW_DRAFT, newSessionFolder, useActiveAgent, useAgents } from "@/stores/agents";
@@ -19,6 +19,7 @@ type AgentsStateUnsent = ReturnType<typeof useAgents.getState>["unsent"][number]
 
 function Header() {
   const side = useLayout((s) => s.side);
+  const toggleSide = useLayout((s) => s.toggleSide);
   const lead = useLeadOwner() === "conversation";
   const { view, summary, cwd, worktree, created, home, folder } = useSessionPlace();
   const title = view?.sessionName ?? (summary ? sessionTitle(summary) : "New session");
@@ -48,9 +49,7 @@ function Header() {
       <SessionInfoButton />
       {/* As in Claude Code, the toggle moves into the pane's own header while the pane is open. */}
       {!side && (
-        <Button variant="ghost" size="icon-sm" aria-label="Open side pane" title="Terminal (⌘J)"
-          onClick={() => toggleTerminal(view && { scope: terminalScope(view), cwd: view.cwd })}
-        >
+        <Button variant="ghost" size="icon-sm" aria-label="Open side pane" title="Side pane" onClick={toggleSide}>
           <IconLayoutSidebarRight />
         </Button>
       )}

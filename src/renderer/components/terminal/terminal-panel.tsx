@@ -1,7 +1,5 @@
-import { IconPlus } from "@tabler/icons-react";
 import { useEffect, useRef } from "react";
 import { MAX_SHELL_TERMINALS } from "../../../shared/contracts";
-import { Button } from "@/components/ui/button";
 import { useLayout } from "@/stores/layout";
 import { useTerminals, type TerminalTab } from "@/stores/terminals";
 import { cn } from "@/utils/cn";
@@ -96,33 +94,18 @@ function ShellTerminal({ scope, tab, visible }: { scope: string; tab: TerminalTa
 /**
  * Every session's shells, filling the side pane below its tabs. All stay mounted, hidden unless they
  * are the shown session's selected tab, so switching back finds them as they were.
- * `current` is the shown session (scope and folder), or undefined on the New screen.
+ * `current` is the shown session (scope and folder), or undefined on the New screen. With no tab to
+ * show, the side pane puts its launcher over this.
  */
 export function TerminalView({ current, shown }: { current?: { scope: string; cwd: string }; shown: boolean }) {
-  const { tabs, selected, addTab } = useTerminals();
-  const list = current ? (tabs[current.scope] ?? []) : [];
+  const { tabs, selected } = useTerminals();
   const active = current ? selected[current.scope] : undefined;
-  const room = useTerminalRoom();
   return (
     <div className="relative min-h-0 flex-1">
       {Object.entries(tabs).flatMap(([scope, scopeTabs]) =>
         scopeTabs.map((tab) => (
           <ShellTerminal key={tab.key} scope={scope} tab={tab} visible={shown && scope === current?.scope && tab.key === active} />
         )),
-      )}
-      {(!current || list.length === 0) && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center text-[13px] text-muted-foreground">
-          {current ? (
-            <>
-              <p>No terminal open for this session.</p>
-              <Button size="sm" variant="secondary" disabled={!room} onClick={() => addTab(current.scope, current.cwd)}>
-                <IconPlus /> New terminal
-              </Button>
-            </>
-          ) : (
-            <p>Open or start a session to use a terminal in its folder.</p>
-          )}
-        </div>
       )}
     </div>
   );
