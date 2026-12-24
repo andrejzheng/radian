@@ -22,7 +22,7 @@ import type { AgentView, Notice } from "@/agents/reduce";
 import { buildRows, type Row } from "@/agents/rows";
 import { Button } from "@/components/ui/button";
 import { useAgents } from "@/stores/agents";
-import { Activity } from "./activity";
+import { Activity, ActivityProvider } from "./activity";
 import { Markdown } from "./markdown";
 
 function plainText(content: string | (TextContent | ImageContent)[]): string {
@@ -159,7 +159,7 @@ function RowView({ row, branching }: { row: Row; branching: Branching }) {
     case "text":
       return <Markdown text={row.text} streaming={row.streaming} />;
     case "activity":
-      return <Activity steps={row.steps} />;
+      return <Activity id={row.key} steps={row.steps} />;
     case "stopped":
       return row.error ? (
         <p className="text-[13px] text-destructive">{row.error}</p>
@@ -231,22 +231,23 @@ export function Transcript({ view }: { view: AgentView }) {
   const rows = useMemo(() => buildRows(view), [view]);
   const branching: Branching = { agentId: view.agentId, idle: view.status === "idle" && !view.compacting, branches: useBranches(view) };
   return (
-    <Virtuoso
-      key={view.agentId}
-      className="flex-1"
-      data={rows}
-      computeItemKey={(_, row) => row.key}
-      initialTopMostItemIndex={{ index: "LAST", align: "end" }}
-      alignToBottom
-      // Stay pinned to the newest output only while the reader is already at the bottom.
-      followOutput={(atBottom) => (atBottom ? "auto" : false)}
-      increaseViewportBy={{ top: 800, bottom: 400 }}
-      itemContent={(_, row) => (
-        <div className="mx-auto w-full max-w-3xl px-6 py-2">
-          <RowView row={row} branching={branching} />
-        </div>
-      )}
-      components={{ Header: () => <div className="h-4" />, Footer: () => <div className="h-4" /> }}
-    />
+    <ActivityProvider key={view.agentId}>
+      <Virtuoso
+        className="flex-1"
+        data={rows}
+        computeItemKey={(_, row) => row.key}
+        initialTopMostItemIndex={{ index: "LAST", align: "end" }}
+        alignToBottom
+        // Stay pinned to the newest output only while the reader is already at the bottom.
+        followOutput={(atBottom) => (atBottom ? "auto" : false)}
+        increaseViewportBy={{ top: 800, bottom: 400 }}
+        itemContent={(_, row) => (
+          <div className="mx-auto w-full max-w-3xl px-6 py-2">
+            <RowView row={row} branching={branching} />
+          </div>
+        )}
+        components={{ Header: () => <div className="h-4" />, Footer: () => <div className="h-4" /> }}
+      />
+    </ActivityProvider>
   );
 }

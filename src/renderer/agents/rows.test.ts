@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentMessage } from "../../shared/pi";
-import { fromSnapshot } from "./reduce";
-import { buildRows } from "./rows";
+import { fromSnapshot, reduce } from "./reduce";
+import { buildRows, groupActivity, recentActivity } from "./rows";
 
 const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 const assistant = (content: unknown[], stopReason = "toolUse"): AgentMessage =>
@@ -52,5 +52,45 @@ describe("buildRows", () => {
   it("adds a stopped row for aborted or failed replies", () => {
     const rows = buildRows(view([assistant([{ type: "text", text: "par" }], "aborted")]));
     expect(rows.map((r) => r.kind)).toEqual(["text", "stopped"]);
+  });
+
+  it("keeps the same activity key from thinking_start through message_end", () => {
+    const message = assistant([{ type: "thinking", thinking: "notes" }], "stop");
+    let v = reduce(view([], "running"), { type: "message_start", message });
+    v = reduce(v, { type: "message_update", usage, assistantMessageEvent: { type: "thinking_start", contentIndex: 0 } });
+    const [row] = buildRows(v);
+    expect(row).toMatchObject({ kind: "activity", steps: [{ kind: "thinking", streaming: true }] });
+    const settled = reduce(v, { type: "message_end", message });
+    expect(buildRows(settled)[0]).toMatchObject({ key: row.key, steps: [{ text: "notes", streaming: false }] });
+  });
+
+  it("stops animating interrupted tools when the process exits", () => {
+    const v = reduce(view([assistant([call("t", "bash")])], "running"), {
+      type: "tool_execution_start", toolCallId: "t", toolName: "bash", args: {},
+    });
+    expect(buildRows(v)[0]).toMatchObject({ steps: [{ state: "running" }] });
+    expect(buildRows({ ...v, status: "exited" })[0]).toMatchObject({ steps: [{ state: "error" }] });
+    const next = reduce(v, { type: "message_end", message: { role: "user", content: "again", timestamp: 2 } });
+    expect(buildRows(next)[0]).toMatchObject({ steps: [{ state: "error" }] });
+  });
+});
+
+describe("activity timeline", () => {
+  it("groups consecutive tools across thoughts, without reordering different tools", () => {
+    const [row] = buildRows(view([
+      assistant([{ type: "thinking", thinking: "first" }, call("1", "bash")]), result("1"),
+      assistant([{ type: "thinking", thinking: "second" }, call("2", "bash")]), result("2", true),
+      assistant([call("3", "read"), call("4", "bash")]), result("3"), result("4"),
+    ]));
+    if (row.kind !== "activity") throw new Error();
+    const { groups, thoughts } = groupActivity(row.steps);
+    expect(groups.map((tools) => tools.map((s) => s.call.id))).toEqual([["1", "2"], ["3"], ["4"]]);
+    expect(thoughts.map((s) => s.text)).toEqual(["first", "second"]);
+  });
+
+  it("shows the last three plus earlier failures, running tools and opened steps in place", () => {
+    const items = ["done", "error", "running", "done", "opened", "a", "b", "c"];
+    expect(recentActivity(items, (s) => ["error", "running", "opened"].includes(s)))
+      .toEqual(["error", "running", "opened", "a", "b", "c"]);
   });
 });

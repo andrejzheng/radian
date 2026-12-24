@@ -1,32 +1,82 @@
-import { IconAlertCircle, IconChevronRight, IconLoader2 } from "@tabler/icons-react";
-import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from "react";
-import type { ToolCall, ToolResult } from "../../../shared/pi";
+import {
+  IconAlertCircle, IconBrain, IconChevronRight, IconClock, IconDots, IconFilePencil, IconFilePlus,
+  IconFileText, IconFiles, IconFolder, IconLoader2, IconSearch, IconTerminal2, IconTool, IconWorld,
+} from "@tabler/icons-react";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import type { ToolCall } from "../../../shared/pi";
 import { fileChange, type FileChange } from "@/agents/file-changes";
-import type { Step } from "@/agents/rows";
+import { groupActivity, recentActivity, type Step, type ToolStep } from "@/agents/rows";
 import { cn } from "@/utils/cn";
+import { ToolDetail } from "./tool-detail";
 
-const MAX_LINES = 40;
-const DiffView = lazy(() => import("./diff-view"));
+type Action = { icon: typeof IconTool; past: string; present: string; plural: string };
+const actions: Record<string, Action> = {
+  bash: { icon: IconTerminal2, past: "Ran", present: "Running", plural: "commands" },
+  read: { icon: IconFileText, past: "Read", present: "Reading", plural: "files" },
+  edit: { icon: IconFilePencil, past: "Edited", present: "Editing", plural: "files" },
+  write: { icon: IconFilePlus, past: "Wrote", present: "Writing", plural: "files" },
+  grep: { icon: IconSearch, past: "Searched", present: "Searching", plural: "times" },
+  find: { icon: IconSearch, past: "Searched", present: "Searching", plural: "times" },
+  ls: { icon: IconFolder, past: "Listed", present: "Listing", plural: "directories" },
+  fetch_content: { icon: IconWorld, past: "Fetched", present: "Fetching", plural: "pages" },
+};
 
-/** Shows `fallback` if the diff cannot be rendered (an unusual patch), instead of blanking the window. */
-class DiffBoundary extends Component<{ fallback: ReactNode; children: ReactNode }, { failed: boolean }> {
-  state = { failed: false };
-  static getDerivedStateFromError() {
-    return { failed: true };
-  }
-  componentDidCatch(error: unknown) {
-    console.warn("[diff] could not render a file change:", error);
-  }
-  render() {
-    return this.state.failed ? this.props.fallback : this.props.children;
-  }
+function actionFor(name: string): Action {
+  return Object.hasOwn(actions, name)
+    ? actions[name]
+    : { icon: IconTool, past: `Used ${name}`, present: `Using ${name}`, plural: "times" };
 }
 
-function changeOf(step: Step): FileChange | undefined {
-  return step.kind === "tool" ? fileChange(step.call, step.result, step.state === "error") : undefined;
+function target(call: ToolCall): string {
+  const args = call.arguments ?? {};
+  for (const key of ["path", "file_path", "command", "pattern", "query", "url"]) {
+    const value = args[key];
+    if (typeof value !== "string" || !value) continue;
+    if (key === "path" || key === "file_path") return value.split("/").filter(Boolean).at(-1) ?? value;
+    if (key === "url") return value.replace(/^https?:\/\//, "").split(/[?#]/, 1)[0];
+    return value.split("\n", 1)[0];
+  }
+  return "";
 }
 
-/** "+3 −1", green and red like the diff itself. */
+function stepLabel(step: ToolStep) {
+  const action = actionFor(step.call.name);
+  if (step.state === "pending") return `Pending · ${target(step.call) || step.call.name}`;
+  const verb = step.state === "running" ? action.present : action.past;
+  return [verb, target(step.call)].filter(Boolean).join(" ");
+}
+
+// Own disclosures above Virtuoso: offscreen rows unmount, and new steps can join an open group.
+type Expansion = { open: ReadonlySet<string>; toggle: (key: string, parent?: string) => void };
+const ActivityContext = createContext<Expansion | null>(null);
+
+export function ActivityProvider({ children }: { children: ReactNode }) {
+  const [open, setOpen] = useState(new Set<string>());
+  function toggle(key: string, parent?: string) {
+    setOpen((current) => {
+      const next = new Set(current);
+      const show = !current.has(key);
+      // A single tool has no heading until a second call arrives.
+      for (const id of parent ? [key, parent] : [key]) {
+        if (show) next.add(id);
+        else next.delete(id);
+      }
+      return next;
+    });
+  }
+  return <ActivityContext.Provider value={{ open, toggle }}>{children}</ActivityContext.Provider>;
+}
+
+function Timer({ start }: { start: number }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const s = Math.max(0, Math.floor((now - start) / 1000));
+  return <span className="shrink-0 text-[12px] tabular-nums">{s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`}</span>;
+}
+
 function LineCounts({ change }: { change: FileChange }) {
   return (
     <span className="shrink-0 text-[11px] tabular-nums">
@@ -37,226 +87,157 @@ function LineCounts({ change }: { change: FileChange }) {
   );
 }
 
-
-type Verb = { past: string; present: string; noun: [string, string] };
-
-const verbs: Record<string, Verb> = {
-  bash: { past: "Ran", present: "Running", noun: ["command", "commands"] },
-  read: { past: "Read", present: "Reading", noun: ["file", "files"] },
-  edit: { past: "Edited", present: "Editing", noun: ["file", "files"] },
-  write: { past: "Wrote", present: "Writing", noun: ["file", "files"] },
-  grep: { past: "Searched", present: "Searching", noun: ["time", "times"] },
-  find: { past: "Searched", present: "Searching", noun: ["time", "times"] },
-  ls: { past: "Listed", present: "Listing", noun: ["directory", "directories"] },
-};
-
-function verbFor(name: string): Verb {
-  return verbs[name] ?? { past: "Used", present: "Using", noun: [name, name] };
+interface HeadingProps {
+  icon: typeof IconTool;
+  label: string;
+  expanded: boolean;
+  onClick: () => void;
+  active?: boolean;
+  startedAt?: number;
+  failure?: string;
+  children?: ReactNode;
 }
 
-function basename(path: string): string {
-  return path.split("/").filter(Boolean).at(-1) ?? path;
-}
-
-/** The argument most tools lead with, shortened to one line. */
-function target(call: ToolCall): string {
-  const args = call.arguments ?? {};
-  for (const key of ["path", "file_path"]) {
-    const value = args[key];
-    if (typeof value === "string" && value) return basename(value);
-  }
-  for (const key of ["command", "pattern", "query", "url"]) {
-    const value = args[key];
-    if (typeof value === "string" && value) return value.split("\n")[0];
-  }
-  return "";
-}
-
-function stepLabel(step: Step, live: boolean): string {
-  if (step.kind === "thinking") return live ? "Thinking" : "Thought";
-  const verb = verbFor(step.call.name);
-  const object = target(step.call);
-  const action = verbs[step.call.name] ? (live ? verb.present : verb.past) : `${live ? "Using" : "Used"} ${step.call.name}`;
-  return object ? `${action} ${object}` : action;
-}
-
-/** "Ran 2 commands, read 3 files" — or the step itself when there is only one. */
-function summarize(steps: Step[]): string {
-  const tools = steps.filter((s): s is Extract<Step, { kind: "tool" }> => s.kind === "tool");
-  if (tools.length === 0) return "Thought";
-  if (tools.length === 1) return stepLabel(tools[0], false);
-  const counts = new Map<string, number>();
-  for (const step of tools) {
-    const verb = verbFor(step.call.name);
-    const key = verbs[step.call.name] ? `${verb.past}|${verb.noun[0]}|${verb.noun[1]}` : `Used|${step.call.name}|${step.call.name}`;
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
-  const parts = [...counts].map(([key, n]) => {
-    const [past, one, many] = key.split("|");
-    return past === "Used" ? `used ${one}${n > 1 ? ` ${n} times` : ""}` : `${past.toLowerCase()} ${n} ${n === 1 ? one : many}`;
-  });
-  const text = parts.join(", ");
-  return text.charAt(0).toUpperCase() + text.slice(1);
-}
-
-function elapsed(ms: number): string {
-  const s = Math.max(0, Math.floor(ms / 1000));
-  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
-}
-
-function useNow(active: boolean): number {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    if (!active) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [active]);
-  return now;
-}
-
-function resultText(result: ToolResult | undefined): string {
-  if (!result) return "";
-  return result.content.map((b) => (b.type === "text" ? b.text : `[${b.mimeType} image]`)).join("\n");
-}
-
-function Output({ text, error }: { text: string; error?: boolean }) {
-  const [all, setAll] = useState(false);
-  const lines = text.split("\n");
+function Heading({ icon: Icon, label, expanded, onClick, active, startedAt, failure, children }: HeadingProps) {
   return (
-    <>
-      <pre
-        className={cn(
-          "max-h-[420px] overflow-auto px-3 py-2 font-mono text-[12px] leading-relaxed whitespace-pre-wrap",
-          error ? "text-destructive" : "text-foreground/85",
-        )}
-      >
-        {(all ? lines : lines.slice(0, MAX_LINES)).join("\n")}
-      </pre>
-      {lines.length > MAX_LINES && !all && (
-        <button
-          type="button"
-          onClick={() => setAll(true)}
-          className="w-full border-t border-border px-3 py-1.5 text-left text-[12px] text-muted-foreground hover:text-foreground"
-        >
-          Show {lines.length - MAX_LINES} more lines
-        </button>
-      )}
-    </>
-  );
-}
-
-function StepDetail({ step }: { step: Step }) {
-  if (step.kind === "thinking")
-    return <div className="px-3 py-2 text-[13px] leading-relaxed whitespace-pre-wrap text-muted-foreground">{step.text}</div>;
-  const change = changeOf(step);
-  if (change) {
-    const failure = step.state === "error" ? resultText(step.result) : "";
-    return (
-      <>
-        {failure && <Output text={failure} error />}
-        <div className="max-h-[480px] overflow-auto">
-          <DiffBoundary fallback={<Output text={resultText(step.result) || JSON.stringify(step.call.arguments ?? {}, null, 2)} />}>
-            <Suspense fallback={<p className="px-3 py-2 text-[12px] text-muted-foreground">Loading diff…</p>}>
-              <DiffView change={change} />
-            </Suspense>
-          </DiffBoundary>
-        </div>
-      </>
-    );
-  }
-  const command = step.call.arguments?.command;
-  const args = typeof command === "string" ? `$ ${command}` : JSON.stringify(step.call.arguments ?? {}, null, 2);
-  const text = resultText(step.result);
-  return (
-    <>
-      {args !== "{}" && (
-        <pre className="max-h-60 overflow-auto border-b border-border bg-muted/40 px-3 py-2 font-mono text-[12px] leading-relaxed whitespace-pre-wrap text-muted-foreground">
-          {args}
-        </pre>
-      )}
-      {text ? (
-        <Output text={text} error={step.state === "error"} />
+    <button
+      type="button"
+      aria-expanded={expanded}
+      onClick={onClick}
+      className="-mx-1 flex min-h-[34px] w-[calc(100%+0.5rem)] items-center gap-2 rounded-md px-1 py-1 text-left hover:bg-muted/60 hover:text-foreground focus-visible:outline-ring"
+    >
+      {active ? (
+        <IconLoader2 aria-hidden="true" className="size-4 shrink-0 motion-safe:animate-spin" />
       ) : (
-        <p className="px-3 py-2 text-[12px] text-muted-foreground">
-          {step.state === "running" || step.state === "pending" ? "Running…" : "No output"}
-        </p>
+        <Icon aria-hidden="true" className="size-4 shrink-0" stroke={1.65} />
       )}
-    </>
+      <span className={cn("min-w-0 truncate", active && "activity-live")} title={label}>{label}</span>
+      {children}
+      {active && startedAt !== undefined && <Timer start={startedAt} />}
+      {failure && (
+        <span className="flex shrink-0 items-center gap-1 text-[12px] text-destructive">
+          <IconAlertCircle aria-hidden="true" className="size-3.5" />{failure}
+        </span>
+      )}
+      <IconChevronRight
+        aria-hidden="true"
+        stroke={1.65}
+        className={cn("-ml-1 size-3.5 shrink-0 motion-safe:transition-transform", expanded && "rotate-90")}
+      />
+    </button>
   );
 }
 
-function StepRow({ step }: { step: Step }) {
-  const [open, setOpen] = useState(false);
-  const live = step.kind === "tool" ? step.state === "running" || step.state === "pending" : !!step.streaming;
-  const failed = step.kind === "tool" && step.state === "error";
-  const change = changeOf(step);
-  if (step.kind === "thinking" && !step.text.trim()) return null;
+function Earlier({ id, count, noun }: { id: string; count: number; noun: string }) {
+  const { open, toggle } = useContext(ActivityContext)!;
+  const expanded = open.has(id);
+  return (
+    <div className="text-[12.5px]">
+      <Heading
+        icon={IconDots}
+        label={expanded ? "Hide earlier steps" : `Show ${count} earlier ${count === 1 ? "step" : noun}`}
+        expanded={expanded}
+        onClick={() => toggle(id)}
+      />
+    </div>
+  );
+}
+
+function ToolRow({ id, step, parent }: { id: string; step: ToolStep; parent?: string }) {
+  const { open, toggle } = useContext(ActivityContext)!;
+  const expanded = open.has(id);
+  const failed = step.state === "error";
+  const change = fileChange(step.call, step.result, failed);
+  const fullOutput = `${id}:output`;
   return (
     <div>
-      <button
-        type="button"
-        onClick={() => setOpen(!open)}
-        aria-expanded={open}
-        className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[13px] hover:bg-muted/60"
+      <Heading
+        icon={step.state === "pending" ? IconClock : actionFor(step.call.name).icon}
+        label={stepLabel(step)}
+        expanded={expanded}
+        onClick={() => toggle(id, parent)}
+        active={step.state === "running"}
+        startedAt={step.startedAt}
+        failure={failed ? "Failed" : undefined}
       >
-        <span className={cn("min-w-0 flex-1 truncate", failed ? "text-destructive" : "text-foreground/80")}>
-          {stepLabel(step, live)}
-        </span>
         {change && !failed && <LineCounts change={change} />}
-        {step.kind === "tool" && step.durationMs !== undefined && !live && (
-          <span className="text-[11px] text-muted-foreground tabular-nums">{elapsed(step.durationMs)}</span>
-        )}
-        {live && <IconLoader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground" />}
-        {failed && <IconAlertCircle className="size-3.5 shrink-0 text-destructive" />}
-        <IconChevronRight
-          className={cn("size-3.5 shrink-0 text-muted-foreground motion-safe:transition-transform", open && "rotate-90")}
-        />
-      </button>
-      {open && (
-        <div className="my-1 ml-2 overflow-hidden rounded-lg border border-border bg-panel">
-          <StepDetail step={step} />
+      </Heading>
+      {expanded && (
+        <div className="mt-1 mb-2.5">
+          <ToolDetail step={step} change={change} onShowMore={open.has(fullOutput) ? undefined : () => toggle(fullOutput)} />
         </div>
       )}
     </div>
   );
 }
 
-/**
- * Consecutive tool calls and thinking fold into one line, the way Claude Code shows agent work:
- * a summary when done, the current step with a timer while running.
- */
-export function Activity({ steps }: { steps: Step[] }) {
-  const [open, setOpen] = useState(false);
-  const current = steps.findLast((s) =>
-    s.kind === "tool" ? s.state === "running" || s.state === "pending" : !!s.streaming,
-  );
-  const startedAt = current?.kind === "tool" ? current.startedAt : undefined;
-  const now = useNow(!!current);
-  const failures = steps.filter((s) => s.kind === "tool" && s.state === "error").length;
-  const title = current ? stepLabel(current, true) : summarize(steps);
+function ToolGroup({ id, tools }: { id: string; tools: ToolStep[] }) {
+  const { open, toggle } = useContext(ActivityContext)!;
+  const stepKey = (step: ToolStep) => `${id}:tool:${step.call.id}`;
+  const first = tools[0];
+  if (tools.length === 1) return <ToolRow id={stepKey(first)} step={first} parent={id} />;
+
+  const expanded = open.has(id);
+  const current = tools.findLast((s) => s.state === "running") ?? tools.findLast((s) => s.state === "pending");
+  const failures = tools.filter((s) => s.state === "error").length;
+  const { icon, past, present, plural } = actionFor(first.call.name);
+  const summary = `${current ? present : past} ${tools.length} ${plural}`;
+  const groupIcon = first.call.name === "read" ? IconFiles : icon;
+  const more = `${id}:earlier`;
+  const recent = recentActivity(tools, (step) => step.state !== "done" || open.has(stepKey(step)));
   return (
-    <div className="text-[13.5px]">
-      <button
-        type="button"
-        onClick={() => setOpen(!open)}
-        aria-expanded={open}
-        className="group flex max-w-full items-center gap-1.5 text-left text-muted-foreground hover:text-foreground"
-      >
-        {current && <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-accent" />}
-        <span className="truncate">{title}</span>
-        {current && startedAt !== undefined && (
-          <span className="shrink-0 tabular-nums">{elapsed(now - startedAt)}</span>
-        )}
-        {failures > 0 && <span className="shrink-0 text-destructive">· {failures} failed</span>}
-        <IconChevronRight
-          className={cn("size-3.5 shrink-0 motion-safe:transition-transform", open && "rotate-90")}
-        />
-      </button>
-      {open && (
-        <div className="mt-1.5 flex flex-col rounded-lg border border-border px-1 py-1">
-          {steps.map((step, i) => (
-            <StepRow key={step.kind === "tool" ? step.call.id || i : `t${i}`} step={step} />
+    <div>
+      <Heading
+        icon={!expanded && current?.state === "pending" ? IconClock : groupIcon}
+        label={current && !expanded ? stepLabel(current) : summary}
+        expanded={expanded}
+        onClick={() => toggle(id)}
+        active={!expanded && current?.state === "running"}
+        startedAt={current?.startedAt}
+        failure={!expanded && failures ? `${failures} failed` : undefined}
+      />
+      {expanded && (
+        <div className="mt-1 mb-2 ml-[7.5px] border-l border-border pl-[18px]">
+          {tools.length > recent.length && (
+            <Earlier id={more} count={tools.length - recent.length} noun={first.call.name === "bash" ? "commands" : "steps"} />
+          )}
+          {(open.has(more) ? tools : recent).map((step) => (
+            <ToolRow key={stepKey(step)} id={stepKey(step)} step={step} />
           ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function Activity({ id, steps }: { id: string; steps: Step[] }) {
+  const { open, toggle } = useContext(ActivityContext)!;
+  const { thoughts, groups } = groupActivity(steps);
+  const thinking = thoughts.some((s) => s.streaming);
+  const thoughtId = `${id}:thoughts`;
+  const more = `${id}:earlier`;
+  const groupKey = (tools: ToolStep[]) => `${id}:group:${tools[0].call.id}`;
+  const recent = recentActivity(groups, (tools) => open.has(groupKey(tools)) || tools.some((s) => s.state !== "done"));
+  return (
+    <div className="space-y-1 text-[13.5px] text-muted-foreground">
+      {groups.length > recent.length && <Earlier id={more} count={groups.length - recent.length} noun="groups" />}
+      {(open.has(more) ? groups : recent).map((tools) => (
+        <ToolGroup key={groupKey(tools)} id={groupKey(tools)} tools={tools} />
+      ))}
+      {thoughts.length > 0 && (
+        <div>
+          <Heading
+            icon={IconBrain}
+            label={thinking ? "Thinking" : "Thoughts"}
+            active={thinking}
+            expanded={open.has(thoughtId)}
+            onClick={() => toggle(thoughtId)}
+          />
+          {open.has(thoughtId) && (
+            <div className="my-1 ml-[7.5px] space-y-3 border-l border-border pl-[18px] text-[13px] leading-relaxed wrap-anywhere whitespace-pre-wrap">
+              {thoughts.map((step, i) => <p key={i}>{step.text}</p>)}
+            </div>
+          )}
         </div>
       )}
     </div>
